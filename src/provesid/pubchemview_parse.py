@@ -389,6 +389,14 @@ _PRESSURE_PAREN = re.compile(
 ``(749 mmHg) 217 °F``. The closing bracket right after the unit is what keeps
 ``(1.04e-4 atm·m³/mol)`` out."""
 
+_PRESSURE_AFTER_T = re.compile(
+    r'(?<=°[CFK])\s*[/,]?\s*' + _PRESSURE_NUMBER + r'\s*(' + _PRESSURE_UNIT
+    + r')(?![A-Za-z·/²³])', re.IGNORECASE)
+"""A pressure written straight after the temperature: ``64 °C/0.075 mm Hg``
+(HSDB), ``181.6 °C 760 MM HG``, ``157-158 °C, 742 mm Hg``."""
+
+_PRESSURES = (_PRESSURE_CLAUSE, _PRESSURE_PAREN, _PRESSURE_AFTER_T)
+
 _PRESSURE_TO_PA = {
     'mmhg': 133.322387415, 'mm hg': 133.322387415, 'torr': 133.322387415,
     'pa': 1.0, 'hpa': 100.0, 'kpa': 1000.0, 'atm': 101325.0, 'bar': 1e5,
@@ -488,8 +496,7 @@ def _find_pressure_pa(text: str) -> Optional[float]:
     if not clauses:
         return None
     clause = clauses[0]
-    found = [m for pattern in (_PRESSURE_CLAUSE, _PRESSURE_PAREN)
-             for m in [pattern.search(clause)] if m]
+    found = [m for pattern in _PRESSURES for m in [pattern.search(clause)] if m]
     if not found:
         return None
     first = min(found, key=lambda m: m.start())
@@ -707,9 +714,10 @@ def _find_conditions(text: str) -> Optional[str]:
     """
     parts = []
 
-    pressure = _PRESSURE_CLAUSE.search(text) or _PRESSURE_PAREN.search(text)
-    if pressure:
-        parts.append(pressure.group(0).strip(' ()@').removeprefix('at ').strip())
+    found = [m for pattern in _PRESSURES for m in [pattern.search(text)] if m]
+    if found:
+        pressure = min(found, key=lambda m: m.start())
+        parts.append(pressure.group(0).strip(' ()@/,').removeprefix('at ').strip())
 
     parts.extend(note.strip() for note in _SLASH_NOTE.findall(text))
 
@@ -744,7 +752,7 @@ def _parse_numbers(text: str, heading: Optional[str]) -> Tuple[
     # So is a pressure condition, except under a heading whose value is itself a
     # pressure: "(749 mmHg) 217 °F" is a boiling point of 217 °F.
     if not (heading and 'pressure' in heading.lower()):
-        for pattern in (_PRESSURE_CLAUSE, _PRESSURE_PAREN):
+        for pattern in _PRESSURES:
             searchable = pattern.sub(' ', searchable)
 
     # 1. A range, with or without a unit: "138-140 °C", "20 to 25 g/L".

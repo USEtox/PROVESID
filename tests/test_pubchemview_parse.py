@@ -681,3 +681,16 @@ def test_degree_sign_variants(text):
 
     assert parsed.value == 83.0
     assert parsed.unit == "°C"
+
+
+@pytest.mark.parametrize("text, value, pressure", [
+    ("64 °C/0.075 mm Hg", 64.0, 0.075 * 133.322387415),
+    ("220-270 °C/0.53 kPa", None, 530.0),
+    ("181.6 °C 760 MM HG", 181.6, 101325.0),
+    ("Decomp at bp 157-158 °C, 742 mm Hg", ..., 742 * 133.322387415),
+])
+def test_pressure_straight_after_the_temperature(text, value, pressure):
+    v = parse_value(text, "Boiling Point")
+    if value is not ...:
+        assert v.value == value
+    assert v.pressure_pa == pytest.approx(pressure)

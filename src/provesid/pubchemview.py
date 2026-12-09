@@ -240,12 +240,15 @@ class PubChemView:
         looks a heading up here and otherwise swaps its spaces for ``+``, so
         a heading missing from this dict still works."""
 
-    CACHE_SCHEMA_VERSION = 2
+    CACHE_SCHEMA_VERSION = 3
     """Bumped whenever the *shape* of what a cached method returns changes, so
     that entries written by an earlier version become unreachable instead of
     being deserialised into the wrong structure. Version 2 introduced
     ``PropertyData.parsed``: a version-1 entry unpickles into an object with
-    no such attribute, and every caller that reads it would raise.
+    no such attribute, and every caller that reads it would raise. Version 3
+    gave [`ParsedValue`][provesid.pubchemview_parse.ParsedValue] its
+    ``pressure_pa`` and the property table its ``PressurePa`` column, and
+    re-reads every Henry's law constant, which version 2 parsed as a pressure.
     """
 
     def __cache_key__(self) -> tuple:
@@ -1019,6 +1022,7 @@ class PubChemView:
                 "operator": parsed.operator,
                 "qualitative": parsed.qualitative,
                 "temperature_c": parsed.temperature_c,
+                "pressure_pa": parsed.pressure_pa,
             })
         return rows
 
@@ -1026,8 +1030,8 @@ class PubChemView:
     PROPERTY_TABLE_COLUMNS = [
         "CID", "Heading", "StringWithMarkup", "ExperimentalValue",
         "ValueMin", "ValueMax", "Unit", "ValueSI", "ValueMinSI", "ValueMaxSI",
-        "UnitSI", "Operator", "Qualitative", "Temperature", "Conditions",
-        "FullReference",
+        "UnitSI", "Operator", "Qualitative", "Temperature", "PressurePa",
+        "Conditions", "FullReference",
     ]
     """Columns of the frame
     [`get_property_table`][provesid.pubchemview.PubChemView.get_property_table]
@@ -1063,6 +1067,9 @@ class PubChemView:
                 ``insoluble``.
             - ``Temperature`` — the temperature the measurement was made at, in
                 °C. A *condition*, not the value.
+            - ``PressurePa`` — the pressure it was made at, in Pa, where the
+                string states one (a boiling point at 10 mm Hg is not the
+                normal boiling point).
             - ``FullReference`` — the resolved citation.
 
             The frame is empty, with these columns, when PubChem holds no such
@@ -1116,11 +1123,216 @@ class PubChemView:
                 "Operator": parsed.operator,
                 "Qualitative": parsed.qualitative,
                 "Temperature": parsed.temperature_c,
+                "PressurePa": parsed.pressure_pa,
                 "Conditions": parsed.conditions,
                 "FullReference": full_reference,
             })
 
         return pd.DataFrame(rows, columns=self.PROPERTY_TABLE_COLUMNS)
+
+    # ------------------------------------------------------------------
+    # One heading across every compound: PUG-View's annotations service
+    # ------------------------------------------------------------------
+
+    ANNOTATION_TABLE_COLUMNS = [
+        "ANID", "SourceName", "SourceID", "RecordName", "CID", "CIDs", "Heading",
+        "Description", "Reference", "StringWithMarkup", "ExperimentalValue",
+        "ValueMin", "ValueMax", "Unit", "ValueSI", "ValueMinSI", "ValueMaxSI",
+        "UnitSI", "Operator", "Qualitative", "Temperature", "PressurePa",
+        "Conditions", "URL",
+    ]
+    """Columns of the frame
+    [`get_heading_annotations`][provesid.pubchemview.PubChemView.get_heading_annotations]
+    returns, in order."""
+
+    @cached(service='pubchemview')
+    def get_annotation_page(self, heading: str, page: int = 1,
+                            heading_type: str = "Compound") -> Dict[str, Any]:
+        """
+        One page of every depositor's statements under one heading.
+
+        PUG-View's annotations service lists a heading across the whole of
+        PubChem, a thousand depositor records to a page, each with the CIDs
+        PubChem linked it to. For a property held by a few thousand compounds
+        that is a dozen requests, against one per compound for
+        [`get_property`][provesid.pubchemview.PubChemView.get_property].
+
+        Args:
+            heading: The PUG-View heading, e.g. ``"Boiling Point"``.
+            page: The page, from 1.
+            heading_type: ``"Compound"`` (the default) or another record type
+                PUG-View annotates (``"Substance"``, ``"Gene"``, ...).
+
+        Returns:
+            PUG-View's JSON for the page: ``Annotations.Annotation`` holds the
+            records, ``Annotations.TotalPages`` the page count.
+
+        Raises:
+            PubChemViewNotFoundError: If PUG-View knows no such heading.
+            PubChemViewError: If the request could not be completed.
+
+        Note:
+            Pages are cached like every PUG-View answer. PubChem adds
+            depositions over time, so a long-lived cache serves the heading as
+            it stood when the page was first fetched; clear the cache to
+            re-read it.
+
+        Examples:
+            >>> view = PubChemView()
+            >>> page = view.get_annotation_page("Henry's Law Constant")  # doctest: +SKIP
+            >>> page["Annotations"]["TotalPages"]                        # doctest: +SKIP
+            1
+        """
+        url = (f"{self.base_url}/annotations/heading/JSON?heading={quote(heading)}"
+               f"&heading_type={quote(heading_type)}&page={int(page)}")
+        return self._make_request(url)
+
+    def get_heading_annotations(self, heading: str,
+                                heading_type: str = "Compound") -> pd.DataFrame:
+        """
+        Every depositor's statement under one heading, parsed into numbers.
+
+        Walks every page of
+        [`get_annotation_page`][provesid.pubchemview.PubChemView.get_annotation_page]
+        and returns one row per value string, with the depositor, the record,
+        the CIDs it is linked to, the reference and the
+        [`ParsedValue`][provesid.pubchemview_parse.ParsedValue] fields.
+
+        Args:
+            heading: The PUG-View heading, e.g. ``"Henry's Law Constant"``.
+            heading_type: The record type, ``"Compound"`` by default.
+
+        Returns:
+            A DataFrame with the columns in
+            [`ANNOTATION_TABLE_COLUMNS`][provesid.pubchemview.PubChemView.ANNOTATION_TABLE_COLUMNS].
+            ``CID`` is the linked compound where the record is linked to
+            exactly one, else missing; ``CIDs`` lists every linked compound,
+            ``|``-joined, because a record on a mixture or an isomer set (HSDB's
+            "XYLENE") is linked to several and its value belongs to none of them
+            alone. ``Reference`` is the depositor's own citation for the value
+            (the paper HSDB took it from), ``|``-joined when it gives several;
+            ``SourceName`` is the depositor. A value with no string is skipped,
+            as in
+            [`extract_property_data`][provesid.pubchemview.PubChemView.extract_property_data].
+
+        Raises:
+            PubChemViewError: If a page could not be fetched. A partial table is
+                never returned as if it were the heading.
+
+        Examples:
+            >>> view = PubChemView()
+            >>> table = view.get_heading_annotations("Henry's Law Constant")  # doctest: +SKIP
+            >>> table.loc[0, ["SourceName", "CID", "Unit", "UnitSI"]].tolist()  # doctest: +SKIP
+            ['Hazardous Substances Data Bank (HSDB)', 24085, 'atm·m³/mol', 'Pa·m³/mol']
+        """
+        return self.annotations_to_table(self.get_annotation_pages(heading, heading_type))
+
+    def get_annotation_pages(self, heading: str,
+                             heading_type: str = "Compound") -> List[Dict[str, Any]]:
+        """
+        Every page of one heading's annotations, as PUG-View returned them.
+
+        For a caller that keeps the raw pages (to rebuild a table later without
+        the network);
+        [`annotations_to_table`][provesid.pubchemview.PubChemView.annotations_to_table]
+        turns them into the table.
+
+        Args:
+            heading: The PUG-View heading.
+            heading_type: The record type, ``"Compound"`` by default.
+
+        Returns:
+            The pages' JSON, page 1 first.
+
+        Raises:
+            PubChemViewError: If a page could not be fetched.
+        """
+        pages = []
+        page, total = 1, 1
+        while page <= total:
+            response = self.get_annotation_page(heading, page, heading_type)
+            total = int(response.get("Annotations", {}).get("TotalPages", 1) or 1)
+            pages.append(response)
+            page += 1
+        return pages
+
+    @classmethod
+    def annotations_to_table(cls, pages: List[Dict[str, Any]]) -> pd.DataFrame:
+        """
+        The table of
+        [`get_heading_annotations`][provesid.pubchemview.PubChemView.get_heading_annotations]
+        from annotation pages already in hand. Needs no network.
+
+        Args:
+            pages: Pages as
+                [`get_annotation_pages`][provesid.pubchemview.PubChemView.get_annotation_pages]
+                returns them (or as stored from it).
+
+        Returns:
+            A DataFrame with the columns in
+            [`ANNOTATION_TABLE_COLUMNS`][provesid.pubchemview.PubChemView.ANNOTATION_TABLE_COLUMNS].
+        """
+        rows = []
+        for response in pages:
+            for record in response.get("Annotations", {}).get("Annotation", []) or []:
+                rows.extend(cls._annotation_rows(record))
+        table = pd.DataFrame(rows, columns=cls.ANNOTATION_TABLE_COLUMNS)
+        table["CID"] = table["CID"].astype("Int64")
+        return table
+
+    @staticmethod
+    def _annotation_rows(record: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """
+        Turn one annotations record into table rows, one per value string.
+
+        Args:
+            record: One element of ``Annotations.Annotation``.
+
+        Returns:
+            The rows for
+            [`get_heading_annotations`][provesid.pubchemview.PubChemView.get_heading_annotations].
+        """
+        cids = [int(c) for c in (record.get("LinkedRecords", {}) or {}).get("CID", []) or []]
+        rows = []
+        for item in record.get("Data", []) or []:
+            toc = item.get("TOCHeading", {})
+            heading = toc.get("#TOCHeading") if isinstance(toc, dict) else toc
+            value = item.get("Value", {}) or {}
+            texts = [m.get("String", "") for m in value.get("StringWithMarkup", []) or []]
+            if value.get("Number"):
+                texts.append(" ".join(str(n) for n in value["Number"])
+                             + (" " + value["Unit"] if value.get("Unit") else ""))
+            for text in texts:
+                if not text:
+                    continue
+                parsed = parse_value(text, heading)
+                rows.append({
+                    "ANID": record.get("ANID"),
+                    "SourceName": record.get("SourceName"),
+                    "SourceID": record.get("SourceID"),
+                    "RecordName": record.get("Name"),
+                    "CID": cids[0] if len(cids) == 1 else None,
+                    "CIDs": "|".join(str(c) for c in cids),
+                    "Heading": heading,
+                    "Description": item.get("Description"),
+                    "Reference": "|".join(item.get("Reference", []) or []) or None,
+                    "StringWithMarkup": text,
+                    "ExperimentalValue": parsed.value,
+                    "ValueMin": parsed.value_min,
+                    "ValueMax": parsed.value_max,
+                    "Unit": parsed.unit,
+                    "ValueSI": parsed.value_si,
+                    "ValueMinSI": parsed.value_min_si,
+                    "ValueMaxSI": parsed.value_max_si,
+                    "UnitSI": parsed.unit_si,
+                    "Operator": parsed.operator,
+                    "Qualitative": parsed.qualitative,
+                    "Temperature": parsed.temperature_c,
+                    "PressurePa": parsed.pressure_pa,
+                    "Conditions": parsed.conditions,
+                    "URL": record.get("URL"),
+                })
+        return rows
 
     def _extract_reference_map(self, response: Dict[str, Any]) -> Dict[int, str]:
         """

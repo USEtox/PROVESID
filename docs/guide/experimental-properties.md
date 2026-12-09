@@ -63,8 +63,9 @@ v.temperature_c  # 20.0  -- the condition, not the value
 | `value` | the single number, or None for a range |
 | `value_min`, `value_max` | the bounds; equal to `value` for a single value, so a numeric filter needs no special case for ranges |
 | `unit` | the unit as written, spelling normalised: `torr` and `mm Hg` both report as `mmHg` |
-| `value_si`, `value_min_si`, `value_max_si`, `unit_si` | the same quantity in SI units: `K`, `Pa`, `kg/m³`, `mol/m³`, `Pa·s`, `m²/s` or `N/m` |
+| `value_si`, `value_min_si`, `value_max_si`, `unit_si` | the same quantity in SI units: `K`, `Pa`, `kg/m³`, `mol/m³`, `Pa·s`, `m²/s`, `N/m`, and for a Henry's law constant `Pa·m³/mol` (volatility form) or `mol/(m³·Pa)` (solubility form) |
 | `temperature_c` | the temperature the measurement was made at, in °C — a *condition*; for a melting point of 138 °C the value is 138 and this is None |
+| `pressure_pa` | the pressure it was made at, in Pa: `at 10 mm Hg`, `@760 [mm Hg]`, `(20 mm Hg)`, `at 101.3kPa:` — also a condition; a boiling point is the normal one only near 101.3 kPa |
 | `operator` | `>`, `<`, `>=`, `<=` or `~` when the entry bounds the value rather than stating it |
 | `qualitative` | the word that replaced the number: `insoluble`, `miscible`, `negligible` |
 | `conditions` | remaining qualifying text, such as a pressure or an `/Estimated/` note |
@@ -72,6 +73,11 @@ v.temperature_c  # 20.0  -- the condition, not the value
 The second argument is the heading, and it settles what a string alone cannot:
 a bare `138` under `"Melting Point"` is 138 °C, while a bare `1.19` under
 `"LogP"` is dimensionless and complete. Passing None declines both hints.
+
+Henry's law constants come in a dozen spellings (`atm-cu m/mole`, `atm
+cu-m/mol`, `cu m-atm/mol`, `Pa-cu m/mol`, `mol/L atm`); each is read as one
+unit, and under a Henry's law heading a unit that is a bare pressure (a garbled
+`atm-cu cm/mol`) is never converted to pascals.
 
 Nothing is invented. An unrecognised unit is reported as written with no SI
 conversion, and `%`, `ppm` and `ppb` are never converted — turning a
@@ -109,6 +115,24 @@ sol[(sol["UnitSI"] == "kg/m³") & (sol["ValueSI"] > 1.0)]
 
 `provesid.get_property_table(cid, heading)` does the same without building a
 client first.
+
+## One heading across all of PubChem
+
+For a property rather than a compound, `get_heading_annotations()` reads
+PUG-View's annotations service: every depositor's statements under one
+heading, a thousand records to a page, each with the CIDs PubChem linked it to.
+"Boiling Point" is 14 requests, where one call per compound would be thousands.
+
+```python
+table = view.get_heading_annotations("Henry's Law Constant")
+table[["SourceName", "CID", "StringWithMarkup", "ValueSI", "UnitSI", "Temperature", "Reference"]]
+```
+
+`CID` is set only where the record is linked to exactly one compound: a record
+on a mixture or an isomer set (HSDB's XYLENE) is linked to several, listed in
+`CIDs`, and its value belongs to none of them alone. `Reference` is the
+depositor's own citation for the value, `SourceName` the depositor. Pages are
+cached; clear the cache to see depositions made since.
 
 ## Summaries and plain dicts
 

@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
+constants and boiling points as a data source.
+
+### Fixed
+
+- **Henry's law constants were parsed as pressures.** The unit pattern stopped
+  at the `atm` of `atm-cu m/mol`, so 653 of the 682 statements PubChem holds
+  under "Henry's Law Constant" (2026-12-09) came back with `unit = 'atm'`,
+  `unit_si = 'Pa'` and a value 1/101325 of nothing meaningful. Every spelling
+  (`atm-cu m/mole`, `atm cu-m/mol`, `cu m-atm/mol`, `(atm-cu m)/mol`,
+  `Pa-cu m/mol`, `mol/L atm`, `mol/kg-bar`) is now rewritten to one unit
+  before the pattern runs: `atm·m³/mol`, `Pa·m³/mol` and `kPa·m³/mol` convert
+  to `Pa·m³/mol`, `M/atm` to `mol/(m³·Pa)`; `mol/(kg·bar)` is reported, not
+  converted. Under a Henry's law heading a bare pressure unit is never
+  converted. See `bug_from_vpmodel.md` #2.
+- **The pressure of a boiling point was lost in the common forms.**
+  `(20 mm Hg)` (JECFA), `@760 [mm Hg]` (PAC), pressure ranges and bounds were
+  not recognised, and `(749 mmHg) 217 °F` was read as 749 mmHg.
+- `/…/` notes are read only between spaces, so the slashes of two units no
+  longer make a note; `º`, `˚` and `° F` are degree signs; `2.2X10` is 22.
+
+### Added
+
+- `ParsedValue.pressure_pa`: the measurement pressure in Pa, from the clause
+  that holds the value; `PressurePa` in `get_property_table()`.
+- `PubChemView.get_heading_annotations(heading)` and `get_annotation_page()`:
+  one heading across every compound, through PUG-View's annotations service,
+  with the depositor, the linked CIDs and the depositor's reference per value.
+- `PubChemView.CACHE_SCHEMA_VERSION` is 3, so no cached version-2 entry (with
+  its Henry's constants read as pressures) is served again.
+
 ## [0.9.0] - 2026-10-13
 
 Structure quality control in `Search`, from the structure audit of 630

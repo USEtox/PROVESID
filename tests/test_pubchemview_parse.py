@@ -286,7 +286,8 @@ def test_composition_units_are_not_converted(unit):
 def test_every_si_target_is_a_real_si_unit():
     """Guards against a typo in the table silently creating a new "unit"."""
     assert {si for si, _, _ in UNIT_TO_SI.values()} == {
-        "K", "Pa", "kg/m³", "mol/m³", "Pa·s", "m²/s", "N/m"}
+        "K", "Pa", "kg/m³", "mol/m³", "Pa·s", "m²/s", "N/m",
+        "Pa·m³/mol", "mol/(m³·Pa)"}
 
 
 @pytest.mark.unit
@@ -295,12 +296,14 @@ def test_every_alias_target_is_convertible_or_deliberate():
     An alias should point at a spelling the conversion table knows.
 
     The exceptions are the composition units, which are normalised for
-    grouping but deliberately not converted.
+    grouping but deliberately not converted, and the molality-scale Henry's
+    law constant, which equals the molar one only in dilute water.
     """
     unconvertible = {target for target in UNIT_ALIASES.values()
                      if target not in UNIT_TO_SI}
     assert unconvertible <= {"%", "% w/w", "% v/v", "ppm", "ppb",
-                             "g/100g", "hPa", "MPa", "kg/L", "cSt"} | set(UNIT_TO_SI)
+                             "g/100g", "hPa", "MPa", "kg/L", "cSt",
+                             "mol/(kg·bar)"} | set(UNIT_TO_SI)
 
 
 # --------------------------------------------------------------------------
@@ -547,3 +550,134 @@ def test_parsed_value_is_immutable():
 
     with pytest.raises(Exception):
         parsed.value = 999
+
+
+# --------------------------------------------------------------------------
+# Henry's law constants (vpmodel F164, 2026-12-09)
+# --------------------------------------------------------------------------
+
+HENRY = "Henry's Law Constant"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, value, unit, si", [
+    # HSDB's spellings, each seen under the heading
+    ("Henry's Law constant = 2.41X10-3 atm-cu m/mol at 20 °C", 2.41e-3, "atm·m³/mol", 244.19325),
+    ("Henry's Law constant = 7.09X10-10 atm-cu m/mole 25 °C", 7.09e-10, "atm·m³/mol", 7.183943e-05),
+    ("Henry's Law constant = 2.66X10-7 atm cu-m/mol at 20 °C", 2.66e-7, "atm·m³/mol", 2.695245e-02),
+    ("Henry's Law constant = 3.33X10-9 atm-cu-m/mol at 25 °C", 3.33e-9, "atm·m³/mol", 3.374123e-04),
+    ("Henry law constant = 3.29X10-23 cu m-atm/mol at 25 °C (estimated)", 3.29e-23, "atm·m³/mol", 3.333593e-18),
+    ("Henry's Law constant = 1.61X10-3 atm cu-m\\mol at 25 °C", 1.61e-3, "atm·m³/mol", 163.13325),
+    ("Henry's Law constant= 5.39X10-6 (atm-cu m)/mol at 25 °C /Estimated/", 5.39e-6, "atm·m³/mol", 0.546141750),
+    ("Henry's Law constant = 1.5X10-7 atm-m cu/mol @ 25 °C /Estimated/", 1.5e-7, "atm·m³/mol", 0.0151987500),
+    ("Henry's Law constant = 1.2X10-11 atm-cu m/moleat 25 °C", 1.2e-11, "atm·m³/mol", 1.21590e-06),
+    ("Henry's Law constant = 5.1X10-6 Pa cu m/mol (5.03X10-11 atm cu m/mol) at 25 °C", 5.1e-6, "Pa·m³/mol", 5.1e-6),
+    ("Henry's Law constant = 2.2X10 Pa-cu m/mole /2.2X10-8 atm-cu m/mol/ at pH 7", 22.0, "Pa·m³/mol", 22.0),
+    ("Henry's Law constant: 9.61 mol/L atm (1.04X10-4 cu m atm/mol)", 9.61, "M/atm", 9.61 * 1000 / 101325),
+])
+def test_henry_units(text, value, unit, si):
+    """
+    Every spelling of a Henry's law unit, read as one.
+
+    Before the rewrite the unit pattern stopped at the ``atm`` of
+    ``atm-cu m/mol`` and reported the constant as a pressure: 653 of the 682
+    statements under the heading came back as so many pascals.
+    """
+    parsed = parse_value(text, HENRY)
+
+    assert parsed.value == pytest.approx(value)
+    assert parsed.unit == unit
+    assert parsed.value_si == pytest.approx(si, rel=1e-6)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "Henry's Law constant = 9.70X10-2 atm-cu cm/mol at 25 °C",
+    "Henry's Law constant = 2.8X10-5 Pa /2.1X10-7 atm-cu m/mol/ at 25 °C",
+])
+def test_henry_constant_is_never_a_pressure(text):
+    """A garbled unit under the heading is reported, not converted to pascals."""
+    parsed = parse_value(text, HENRY)
+
+    assert parsed.unit_si is None
+    assert parsed.value_si is None
+
+
+@pytest.mark.unit
+def test_henry_molality_scale_is_not_converted():
+    parsed = parse_value("Henry's Law constant: 9.3X10-3 mol/kg-bar at 298.1 K", HENRY)
+
+    assert parsed.unit == "mol/(kg·bar)"
+    assert parsed.value_si is None
+    assert parsed.temperature_c == pytest.approx(24.95)
+
+
+@pytest.mark.unit
+def test_unit_slashes_do_not_make_a_note():
+    """``/mol (… atm·m³/`` is two units, not a ``/note/``."""
+    parsed = parse_value(
+        "Henry's Law constant = 5.1X10-6 Pa cu m/mol (5.03X10-11 atm cu m/mol) at 25 °C", HENRY)
+
+    assert parsed.conditions is None
+
+
+# --------------------------------------------------------------------------
+# The pressure a boiling point was taken at
+# --------------------------------------------------------------------------
+
+MMHG = 133.322387415
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, value, unit, pressure_pa", [
+    ("140 °C (20 mm Hg)", 140.0, "°C", 20 * MMHG),                 # JECFA
+    ("-103.77 °C @760 [mm Hg]", -103.77, "°C", 760 * MMHG),         # PAC
+    ("BP: 125 °C @ 2 MM HG", 125.0, "°C", 2 * MMHG),                # HSDB
+    ("176 °F at 760 mmHg (NTP, 1992)", 176.0, "°F", 760 * MMHG),    # CAMEO
+    ("at 101.3kPa: 80 °C", 80.0, "°C", 101300.0),                   # ICSC
+    ("(749 mmHg) 217 °F", 217.0, "°F", 749 * MMHG),
+    ("81 °C (20-21 mm Hg)", 81.0, "°C", 20.5 * MMHG),
+    ("126-127 °C (< 1 mm Hg)", None, "°C", MMHG),
+    ("Boiling point of saturated solution at 1.013 bar = 108.6 °C", 108.6, "°C", 101300.0),
+    ("80.1 °C", 80.1, "°C", None),
+])
+def test_boiling_pressure(text, value, unit, pressure_pa):
+    """The pressure is read as a condition, and its number is never the value."""
+    parsed = parse_value(text, "Boiling Point")
+
+    assert parsed.value == (pytest.approx(value) if value is not None else None)
+    assert parsed.unit == unit
+    assert parsed.pressure_pa == (pytest.approx(pressure_pa) if pressure_pa else None)
+
+
+@pytest.mark.unit
+def test_pressure_belongs_to_the_clause_of_the_value():
+    """The normal boiling point first, then a reduced-pressure one."""
+    parsed = parse_value("247 °C; 75 °C (0.5 mm Hg)", "Boiling Point")
+
+    assert parsed.value == 247.0
+    assert parsed.pressure_pa is None
+
+
+@pytest.mark.unit
+def test_millipascal_is_not_megapascal():
+    assert parse_value("100.8 °C (3.7 mPa)", "Boiling Point").pressure_pa == pytest.approx(3.7e-3)
+    assert parse_value("150 °C at 2 MPa", "Boiling Point").pressure_pa == pytest.approx(2e6)
+
+
+@pytest.mark.unit
+def test_a_pressure_heading_keeps_its_value():
+    """Under a vapour-pressure heading the pressure is the value."""
+    parsed = parse_value("(0.5 mm Hg) at 25 °C", "Vapor Pressure")
+
+    assert parsed.value == 0.5
+    assert parsed.unit == "mmHg"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", ["83º", "83˚C", "83 ° C"])
+def test_degree_sign_variants(text):
+    parsed = parse_value(text, "Boiling Point")
+
+    assert parsed.value == 83.0
+    assert parsed.unit == "°C"

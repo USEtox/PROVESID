@@ -73,6 +73,12 @@ UNIT_ALIASES: Dict[str, str] = {
     '%': '%', '% w/w': '% w/w', '% v/v': '% v/v', 'ppm': 'ppm', 'ppb': 'ppb',
     # surface tension
     'dyn/cm': 'dyn/cm', 'mn/m': 'mN/m', 'n/m': 'N/m',
+    # Henry's law constant. PubChem writes these a dozen ways ("atm-cu m/mole",
+    # "atm cu-m/mol", "cu m atm/mol", "mol/L atm"); _normalise_text rewrites every
+    # spelling to one of these first, because a pattern that met "atm-cu m/mol"
+    # unrewritten would stop at "atm" and report a pressure.
+    'atm·m³/mol': 'atm·m³/mol', 'pa·m³/mol': 'Pa·m³/mol', 'kpa·m³/mol': 'kPa·m³/mol',
+    'm/atm': 'M/atm', 'mol/(kg·bar)': 'mol/(kg·bar)',
 }
 """Spellings that mean the same unit, mapped to the one this module reports.
 PubChem's depositors write the same unit half a dozen ways, and a caller
@@ -126,14 +132,22 @@ UNIT_TO_SI: Dict[str, Tuple[str, float, float]] = {
     'dyn/cm': ('N/m', 1e-3, 0.0),
     'mN/m': ('N/m', 1e-3, 0.0),
     'N/m': ('N/m', 1.0, 0.0),
+    # Henry's law constant, volatility form (H = p / c) -> Pa·m³/mol
+    'atm·m³/mol': ('Pa·m³/mol', 101325.0, 0.0),
+    'Pa·m³/mol': ('Pa·m³/mol', 1.0, 0.0),
+    'kPa·m³/mol': ('Pa·m³/mol', 1000.0, 0.0),
+    # Henry's law constant, solubility form (H_cp = c / p) -> mol/(m³·Pa). The two
+    # forms are reciprocal; converting one into the other is the caller's step.
+    'M/atm': ('mol/(m³·Pa)', 1000.0 / 101325.0, 0.0),
 }
 """Conversion of a reported unit to the SI unit this module reports alongside
 it, as ``(si_unit, scale, offset)`` with ``si = value * scale + offset``.
 The offset is what makes a temperature range need its ends converted
 separately rather than scaled.
 
-Deliberately absent: ``%``, ``ppm``, ``ppb`` and the ``w/w`` and ``v/v``
-variants. They are compositions, not concentrations, and turning one into
+Deliberately absent: ``mol/(kg·bar)``, a Henry's law constant on the molality
+scale, which equals the molar one only in dilute water; and ``%``, ``ppm``, ``ppb``
+and the ``w/w`` and ``v/v`` variants. They are compositions, not concentrations, and turning one into
 kg/m³ needs a density this module does not have. A guess there would be
 worse than the honest ``None`` a caller can test for.
 """
@@ -237,6 +251,13 @@ class ParsedValue:
             Set whether or not a number was also found.
         conditions: Any remaining qualifying text, such as a pressure the
             measurement was made at or a ``/Estimated/`` note.
+        pressure_pa: The pressure the measurement was made at, in pascal, read
+            from ``at 10 mm Hg``, ``@760 [mm Hg]``, ``(20 mm Hg)`` or ICSC's
+            ``at 101.3kPa: 80 °C``. A *condition*, as ``temperature_c`` is: a
+            boiling point means the normal one only at about 101.3 kPa. Taken
+            from the ``;``-separated clause that holds the value, so the
+            ``0.5 mm Hg`` of ``"247 °C; 75 °C (0.5 mm Hg)"`` is not attached to
+            247 °C. None when the clause states none.
 
     Examples:
         >>> v = parse_value("2.47 cP at 20 °C", "Viscosity")
@@ -257,6 +278,7 @@ class ParsedValue:
     operator: Optional[str] = None
     qualitative: Optional[str] = None
     conditions: Optional[str] = None
+    pressure_pa: Optional[float] = None
 
     @property
     def is_numeric(self) -> bool:
@@ -344,13 +366,136 @@ parenthesised value such as ``(135 °C)``, so it is required.
 _TEMPERATURE_CONDITIONS = (_TEMPERATURE_CLAUSE, _TEMPERATURE_LABEL)
 """Both spellings of a temperature stated as a condition, tried in order."""
 
-_PRESSURE_CLAUSE = re.compile(
-    r'(?:at|@)\s*(' + _NUMBER + r')\s*(mm\s?Hg|torr|kPa|Pa|atm|bar|psi)\b',
-    re.IGNORECASE)
-"""A pressure stated as a condition rather than as the value."""
+_PRESSURE_UNIT = r'mm\s?Hg|torr|[kKhHmM]?Pa|atm|m?bar|psi'
+"""A pressure unit as a condition is written. Matched without regard to case
+(``MM HG``), except that ``mPa`` and ``MPa`` keep theirs: see
+[`_pressure_to_pa`][provesid.pubchemview_parse._pressure_to_pa]."""
 
-_SLASH_NOTE = re.compile(r'/([^/]{2,60})/')
-"""``/Estimated/``, ``/from tables/`` — PubChem's own convention for a note."""
+_PRESSURE_NUMBER = (r'(?:[<>]=?\s*)?(' + _NUMBER + r')(?:\s*(?:-|–|to)\s*('
+                    + _NUMBER + r'))?')
+"""A pressure, a bound on one (``< 1 mm Hg``) or a range (``1-2 mm Hg``); a
+range is read as its midpoint, a bound as its number."""
+
+_PRESSURE_CLAUSE = re.compile(
+    r'(?:\b(?:at|under)\b|@)\s*\(?\s*' + _PRESSURE_NUMBER + r'\s*\[?\s*(' + _PRESSURE_UNIT
+    + r')\s*\]?(?![A-Za-z·/²³])', re.IGNORECASE)
+"""A pressure stated as a condition rather than as the value: ``at 10 mm Hg``,
+``@760 [mm Hg]`` (the PAC database's form), ``at 101.3kPa:`` (ICSC's). The
+lookahead keeps the ``atm`` of a Henry's law unit, ``atm·m³/mol``, out."""
+
+_PRESSURE_PAREN = re.compile(
+    r'\(\s*' + _PRESSURE_NUMBER + r'\s*(' + _PRESSURE_UNIT + r')\s*\)', re.IGNORECASE)
+"""A parenthesised pressure: ``140 °C (20 mm Hg)``, JECFA's form, and
+``(749 mmHg) 217 °F``. The closing bracket right after the unit is what keeps
+``(1.04e-4 atm·m³/mol)`` out."""
+
+_PRESSURE_TO_PA = {
+    'mmhg': 133.322387415, 'mm hg': 133.322387415, 'torr': 133.322387415,
+    'pa': 1.0, 'hpa': 100.0, 'kpa': 1000.0, 'atm': 101325.0, 'bar': 1e5,
+    'mbar': 100.0, 'psi': 6894.757293168,
+}
+
+_SLASH_NOTE = re.compile(r'(?:(?<=\s)|^)/([^/]{2,60})/(?=\s|$|[.,;)])')
+"""``/Estimated/``, ``/from tables/`` — PubChem's own convention for a note.
+The note opens after a space (or at the start) and closes before one, so the
+slashes of two units, ``atm·m³/mol (5.03e-11 atm·m³/mol)``, do not make one."""
+
+
+_VOLUME = r'(?:cu\.?[\s-]*m(?:eter|etre)?|m[\s-]*cu|m3|m³)\)?'
+_PER_MOLE = r'\s*[/\\]\s*mol(?:es?)?(?:(?=at\b)|\b)'
+_HENRY_SPELLINGS = (
+    # atm-cu m/mole, atm cu-m/mol, atm-m3/mol, atm*m3/mol
+    (re.compile(r'\(?\batm(?:osphere)?s?[\s\-·*.]*' + _VOLUME + _PER_MOLE, re.I), 'atm·m³/mol'),
+    # cu m atm/mol, cu m-atm/mol, m3 atm/mol
+    (re.compile(r'\b' + _VOLUME + r'[\s\-·*.]*atm' + _PER_MOLE, re.I), 'atm·m³/mol'),
+    # Pa-cu m/mol, Pa m3/mol, kPa·m3/mol (case kept: "mPa" is not "MPa")
+    (re.compile(r'\b(k?Pa)[\s\-·*.]*' + _VOLUME + _PER_MOLE), r'\1·m³/mol'),
+    (re.compile(r'\b' + _VOLUME + r'[\s\-·*.]*(k?Pa)' + _PER_MOLE), r'\1·m³/mol'),
+    # mol/L atm, mol/(L atm), moles/liter-atm, M/atm
+    (re.compile(r'\bmol(?:e|es)?\s*/\s*\(?\s*(?:L|l|dm3|dm³|liter|litre)[\s\-·*.]*atm\s*\)?',
+                re.I), 'M/atm'),
+    (re.compile(r'\bM\s*/\s*atm\b'), 'M/atm'),
+    # mol/kg-bar, mol/(kg bar)
+    (re.compile(r'\bmol(?:e|es)?\s*/\s*\(?\s*kg[\s\-·*.]*bar\s*\)?', re.I), 'mol/(kg·bar)'),
+)
+"""Spellings of the Henry's-law units, each rewritten to the one
+[`UNIT_ALIASES`][provesid.pubchemview_parse.UNIT_ALIASES] knows. They are
+rewritten in the text rather than listed as aliases because the unit pattern
+cannot see them whole: given ``atm-cu m/mole`` it stops at ``atm``, which is a
+unit too, and a Henry's law constant came out as a pressure (653 of the 682
+statements PubChem held under "Henry's Law Constant", 2026-12-09)."""
+
+
+def _normalise_henry_units(text: str) -> str:
+    """
+    Rewrite every spelling of a Henry's-law unit to its canonical form.
+
+    Args:
+        text: Value string.
+
+    Returns:
+        The string with ``atm-cu m/mole`` and its variants as ``atm·m³/mol``,
+        the pascal forms as ``Pa·m³/mol`` or ``kPa·m³/mol``, the solubility
+        form as ``M/atm`` and the molality form as ``mol/(kg·bar)``.
+
+    Examples:
+        >>> _normalise_henry_units("2.41e-3 atm-cu m/mole at 20 °C")
+        '2.41e-3 atm·m³/mol at 20 °C'
+        >>> _normalise_henry_units("9.61 mol/L atm")
+        '9.61 M/atm'
+    """
+    for pattern, canonical in _HENRY_SPELLINGS:
+        text = pattern.sub(canonical, text)
+    # "atm-cu m/moleat 25 °C": the unit then needs its space back.
+    return re.sub(r'(m³/mol)(?=[A-Za-z])', r'\1 ', text)
+
+
+def _pressure_to_pa(number: float, unit: str) -> Optional[float]:
+    """
+    A pressure in pascal.
+
+    Args:
+        number: The pressure as written.
+        unit: Its unit as written. Case is ignored except between ``mPa``
+            (millipascal) and ``MPa`` (megapascal), which only case tells apart.
+
+    Returns:
+        The pressure in Pa, or None for a unit not in the table.
+    """
+    if unit == 'mPa':
+        return number * 1e-3
+    if unit.upper() == 'MPA':
+        return number * 1e6
+    scale = _PRESSURE_TO_PA.get(re.sub(r'\s+', ' ', unit.lower()))
+    return None if scale is None else number * scale
+
+
+def _find_pressure_pa(text: str) -> Optional[float]:
+    """
+    Read the pressure a measurement was made at, in pascal.
+
+    Only the first ``;``-separated clause that holds a number is read, since
+    that is the clause the value comes from: ``"247 °C; 75 °C (0.5 mm Hg)"``
+    states a normal boiling point, then a reduced-pressure one.
+
+    Args:
+        text: Value string, normalised.
+
+    Returns:
+        The pressure in Pa, or None when the clause states none.
+    """
+    clauses = [c for c in text.split(';') if re.search(r'\d', c)]
+    if not clauses:
+        return None
+    clause = clauses[0]
+    found = [m for pattern in (_PRESSURE_CLAUSE, _PRESSURE_PAREN)
+             for m in [pattern.search(clause)] if m]
+    if not found:
+        return None
+    first = min(found, key=lambda m: m.start())
+    low = float(first.group(1))
+    high = float(first.group(2)) if first.group(2) else low
+    return _pressure_to_pa((low + high) / 2.0, first.group(3))
 
 
 def _normalise_text(text: str) -> str:
@@ -368,8 +513,15 @@ def _normalise_text(text: str) -> str:
         The string with equivalent notations unified.
     """
     text = text.replace(' ', ' ').replace('−', '-')
+    # The masculine ordinal and the ring above stand in for the degree sign
+    # (JECFA's "80º", "80˚C"), and a space may separate it from its letter.
+    text = re.sub(r'[º˚]', '°', text)
+    text = re.sub(r'°\s+([CFK])\b', r'°\1', text)
     # 8.5X10-5 / 8.5x10+3 -> 8.5e-5 / 8.5e+3
     text = re.sub(r'(\d)\s*[Xx]\s*10\s*([+-]?\d+)', r'\1e\2', text)
+    # 2.2X10 with no exponent is 2.2e1.
+    text = re.sub(r'(\d)\s*[Xx]\s*10(?![\d.])', r'\1e1', text)
+    text = _normalise_henry_units(text)
     # Thousands separators: "In water, 4,600 mg/L" is one number, not two.
     # Only a comma between a digit and exactly three digits qualifies, so the
     # comma after "water" is left alone.
@@ -392,7 +544,11 @@ def _clean_unit(raw: Optional[str]) -> Optional[str]:
     """
     if not raw:
         return None
-    token = re.sub(r'\s+', ' ', raw).strip(' .,;:()[]')
+    whole = re.sub(r'\s+', ' ', raw).strip()
+    if whole.lower() in UNIT_ALIASES:
+        # Before the brackets are stripped: "mol/(kg·bar)" ends in one.
+        return UNIT_ALIASES[whole.lower()]
+    token = whole.strip(' .,;:()[]')
     if not token:
         return None
 
@@ -551,9 +707,9 @@ def _find_conditions(text: str) -> Optional[str]:
     """
     parts = []
 
-    pressure = _PRESSURE_CLAUSE.search(text)
+    pressure = _PRESSURE_CLAUSE.search(text) or _PRESSURE_PAREN.search(text)
     if pressure:
-        parts.append(f"{pressure.group(1)} {pressure.group(2)}")
+        parts.append(pressure.group(0).strip(' ()@').removeprefix('at ').strip())
 
     parts.extend(note.strip() for note in _SLASH_NOTE.findall(text))
 
@@ -585,6 +741,11 @@ def _parse_numbers(text: str, heading: Optional[str]) -> Tuple[
     searchable = text
     for pattern in _TEMPERATURE_CONDITIONS:
         searchable = pattern.sub(' ', searchable)
+    # So is a pressure condition, except under a heading whose value is itself a
+    # pressure: "(749 mmHg) 217 °F" is a boiling point of 217 °F.
+    if not (heading and 'pressure' in heading.lower()):
+        for pattern in (_PRESSURE_CLAUSE, _PRESSURE_PAREN):
+            searchable = pattern.sub(' ', searchable)
 
     # 1. A range, with or without a unit: "138-140 °C", "20 to 25 g/L".
     match = re.match(r'^\s*\(?\s*(' + _NUMBER + r')' + _RANGE_SEPARATOR
@@ -678,6 +839,7 @@ def parse_value(text: Optional[str], heading: Optional[str] = None) -> ParsedVal
     operator = _find_operator(normalised)
     temperature_c = _find_temperature_c(normalised)
     conditions = _find_conditions(normalised)
+    pressure_pa = _find_pressure_pa(normalised)
 
     value, value_min, value_max, unit = _parse_numbers(normalised, heading)
 
@@ -687,6 +849,11 @@ def parse_value(text: Optional[str], heading: Optional[str] = None) -> ParsedVal
         value_min = value_max = value
 
     unit_si = UNIT_TO_SI[unit][0] if unit in UNIT_TO_SI else None
+    if unit_si == 'Pa' and heading and 'henry' in heading.lower():
+        # A Henry's law constant is never a pressure: "Pa /2.1X10-7 atm-cu m/mol/"
+        # and "atm-cu cm/mol" are its unit garbled, reported as written and not
+        # converted.
+        unit_si = None
 
     return ParsedValue(
         text=text,
@@ -694,12 +861,13 @@ def parse_value(text: Optional[str], heading: Optional[str] = None) -> ParsedVal
         value_min=value_min,
         value_max=value_max,
         unit=unit,
-        value_si=_to_si(value, unit),
-        value_min_si=_to_si(value_min, unit),
-        value_max_si=_to_si(value_max, unit),
+        value_si=_to_si(value, unit) if unit_si else None,
+        value_min_si=_to_si(value_min, unit) if unit_si else None,
+        value_max_si=_to_si(value_max, unit) if unit_si else None,
         unit_si=unit_si,
         temperature_c=temperature_c,
         operator=operator,
         qualitative=qualitative,
         conditions=conditions,
+        pressure_pa=pressure_pa,
     )

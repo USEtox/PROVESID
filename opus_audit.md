@@ -26,7 +26,7 @@ The two reviews now agree on the main findings. They differ on four details of t
 - **The property parser misreads real statements.** It takes citation years for temperatures (`None (EPA, 1998)` becomes 1998 °C), the reference density of water for the density, and mPa for MPa (P-11, P-1, P-2).
 - **Sources disagree on stereochemistry for 9.7% of ChEBI-registered CAS numbers**, and the result does not say so (S-2).
 - **`strip_salts` often returns the counter-ion.** `chembl-structure-pipeline`, already a dependency, gets nearly all the tested cases right (S-11).
-- **The cache for online services will be removed.** That closes C-1 to C-4 without fixing them one by one (Part IV).
+- **The cache for online services has been removed** (2026-12-31). That closes C-1 to C-4 without fixing them one by one (Part IV).
 
 ### Critical findings
 
@@ -39,12 +39,12 @@ The two reviews now agree on the main findings. They differ on four details of t
 | P-2 | `mPa` is read as `MPa` (10⁹ error) | 86 of 821 viscosity and 109 of 10,740 vapour pressure statements |
 | P-11 | Citation year read as a temperature | 231 of 6,300 boiling point, 36 of 5,315 flash point and 54 of 1,000 autoignition statements |
 
-C-1 (NumPy integers share a cache key) is also Critical until the cache is removed. Until then, pass `int(cid)`.
+C-1 (NumPy integers share a cache key) was also Critical. It went with the cache on 2026-12-31; in version 0.9.0 and earlier, pass `int(cid)`.
 
 ### Order of work
 
 **Step 0: now, without code changes**
-- Pass `int(cid)` to the PubChem clients until the cache is gone (C-1).
+- Pass `int(cid)` to the PubChem clients in version 0.9.0 and earlier (C-1).
 - Delete the two element mapping files and clear the chebifier cache. Recheck `EXProves` and `pKa` classes computed here after 3 August for compounds with iodine, selenium or the ten metals (T-1).
 
 **Step 1: structure lookup**
@@ -385,6 +385,8 @@ Other parser errors, reproduced but not counted [run]:
 - **Fix:** match `"<element> molecular entity"` and `"organo<element> compound"` exactly. Carbon is the exception: its class is `"organic molecular entity"` [Neon]. The exact names were checked in two ChEBI snapshots: every other element has one, in RDKit's spelling, and none is duplicated. The present code also accepts `"carbon group molecular entity"` for carbon. The upstream package `chemlog_extra` has the same logic, so report it there.
 
 ### T-2 [HIGH] The taxonomy cache mixes and freezes results [read]
+- **Done 2026-12-31**, as proposed. The key covers the content of `model_configs`, `exclude_models`, `with_scores`, the installed versions of the model packages, and the element mapping files, so a correction like T-1's retires the old predictions by itself.
+- **Also found:** chebifier has no `__version__`, so the key and `chebifier_version` always gave the pinned 1.2.2. On this machine 1.2.1 is installed. Both now use the installed version.
 - This cache holds local model results, not online answers, so it is not covered by the cache removal.
 - All custom `model_configs` share the key `"custom"`, so two configurations serve each other's results (`taxonomy.py:659`).
 - A failed name lookup is stored permanently as the ChEBI ID, and a failed prediction as an empty result (`taxonomy.py:818,845`).
@@ -421,7 +423,9 @@ Other parser errors, reproduced but not counted [run]:
 
 ## Part IV — Infrastructure, Caching and Code Health
 
-### Cache: remove it for online services [decided]
+### Cache: remove it for online services [done]
+**Done 2026-12-31**, all six points below. The other O-5 items, which do not come from the cache, are still open. One of them is that a "still working" reply (HTTP 202) is returned as a result.
+
 The maintainer has decided that the cache is not a priority and can go for online calls. The evidence supports this.
 
 **What it closes.** All of these come from the cache itself:

@@ -55,7 +55,7 @@ print(df[["smiles", "chebi_ids"]])
 
 The first `classify()` call downloads the model weights once into the shared
 PROVESID dataset directory (see [Model storage](#model-storage)); subsequent runs
-reuse them and hit the on-disk cache.
+reuse them, and read stored predictions for structures classified before.
 
 ---
 
@@ -209,8 +209,8 @@ if not chebifier_available():
 
 clf = ChebifierClassifier(
     data_dir=None,        # default: shared PROVESID dataset dir
-    use_cache=True,       # cache predictions on disk by InChIKey
-    resolve_names=False,  # set True to also resolve ChEBI ids -> names
+    use_cache=True,       # keep predictions on disk for the next run
+    resolve_names=False,  # set True to add the class names (offline)
 )
 
 df = clf.classify(["c1ccccc1", "CC(=O)Oc1ccccc1C(=O)O", "OCC1OC(O)C(O)C(O)C1O"])
@@ -264,9 +264,9 @@ fallback = ChebifierClassifier(exclude_models=["electra_chebi50-3star_v244"])
 fallback.classify([poison_smiles])      # works where the full ensemble raises
 ```
 
-`exclude_models` and `with_scores` both take part in the cache key, so a cached
-full-ensemble or score-less prediction is never served to a caller asking for
-something else.
+`exclude_models` and `with_scores` are both part of the key of a
+[stored prediction](#stored-predictions), so a full-ensemble or score-less one is
+never given to a caller asking for something else.
 
 ### ChEBI names without the network — `chebi_class_names()`
 
@@ -281,27 +281,33 @@ names["33659"]                   # 'organic aromatic compound'
 ```
 
 Ids are **bare**, matching what the ensemble predicts (no `CHEBI:` prefix).
+`resolve_names=True` takes its names from the same graph; a class that is not in
+it appears as `CHEBI:<id>`.
 
-### Caching
+### Stored predictions
 
-Predictions are cached on disk under the `chebifier` cache service, keyed by
-**InChIKey + chebifier version + configuration**. A re-run over the same
-structures is served from cache without loading the model. Manage it with:
+Loading the models takes about 20 seconds, so predictions are kept on disk. When
+every structure has been classified before, the models are not loaded at all.
+
+A stored prediction is used only for the same InChIKey under the same set-up:
+
+- the content of `model_configs`, `exclude_models` and `with_scores`;
+- the installed versions of chebifier and its model packages;
+- the element mapping files that chebifier writes in its data folder.
+
+Change any of them and the structure is classified again. A structure that no
+model could classify is reported as a warning and not stored, so the next call
+tries it again. A structure given several times in one call is run once.
 
 ```python
-from provesid.cache import clear_cache, get_cache_info
-get_cache_info(service="chebifier")
-clear_cache(service="chebifier")
+clf.cache.info()    # {'directory': '...', 'entries': 4, 'bytes': 2127}
+clf.cache.clear()   # remove every stored prediction; returns how many
 ```
 
-**Turn it off for large one-pass runs** (`use_cache=False`). The cache writes one
-pickle per structure into a single directory and, every 100 writes, re-globs and
-re-`stat`s that entire directory to check its size — which is O(n²) over a run of
-100k structures, and serialises every process when several share the directory.
-Measured on a six-process classification run: 3.09 structures/s with the cache
-off against 1.68/s with it on. It only pays for itself when you expect to
-classify the *same* structures again; a job with its own resume ledger gets
-nothing from it.
+The files are small JSON files, one per structure, in the per-user cache folder
+(`~/.cache/provesid/chebifier` on Linux) or in `PROVESID_CACHE_DIR/chebifier`.
+Each is written under a temporary name and then renamed, so several processes
+can share the folder. With `use_cache=False` nothing is read or stored.
 
 ---
 

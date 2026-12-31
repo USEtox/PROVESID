@@ -8,7 +8,8 @@ free API key, sent in the ``X-API-KEY`` header; see
 `CASCommonChem._load_api_key` for where it is looked for.
 
 The lookups report failure in the dict they return (``found`` False and a
-``status``) rather than raising, and are cached only when they succeed.
+``status``) rather than raising. Every call contacts CAS; nothing is kept
+between calls.
 
 Examples:
     >>> from provesid.cascommonchem import CASCommonChem
@@ -23,10 +24,8 @@ import re
 import json
 import requests
 import logging
-from typing import Any
 from rdkit import Chem, rdBase
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
-from .cache import cached
 from .config import get_cas_api_key
 from .http import HTTPClient, NotFoundError, ServiceError, ServiceTimeoutError
 CASCommonChem_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data')
@@ -41,8 +40,8 @@ has not said otherwise.
 
 CAS_SMILES_MAX_HITS = 50
 """Most search hits [`smiles_to_detail`][provesid.cascommonchem.CASCommonChem.smiles_to_detail]
-fetches a record for. Every hit costs one request the first time, because a
-hit carries no formula. Water's InChI finds 30, most of them water clusters.
+fetches a record for. Every hit costs one request, because a hit carries no
+formula. Water's InChI finds 30, most of them water clusters.
 """
 
 
@@ -83,33 +82,6 @@ class CASCommonChemTimeoutError(CASCommonChemError, ServiceTimeoutError):
     pass
 
 
-def _lookup_failed(result: Any) -> bool:
-    """
-    Report whether a CAS lookup did not come back with a substance.
-
-    Both methods in this module report absence *and* failure the same way, by
-    returning a dict whose ``found`` is False --- so neither can be cached.
-    Caching the failure would turn one throttled request into a permanent
-    "no such CAS number"; caching the absence would do the same thing for a
-    substance CAS adds next month. Re-asking costs one cheap request, and
-    [`is_empty_result`][provesid.cache.is_empty_result] makes the same trade for every
-    other client in the package.
-
-    Args:
-        result: The value returned by ``cas_to_detail`` or ``name_to_detail``.
-
-    Returns:
-        True unless the result is a dict that reports ``found`` as True.
-
-    Examples:
-        >>> _lookup_failed({"found": False, "status": "Timeout"})
-        True
-        >>> _lookup_failed({"found": True, "rn": "7732-18-5"})
-        False
-    """
-    return not (isinstance(result, dict) and result.get("found") is True)
-
-
 class CASCommonChem:
     """
     calling the CAS Common Chemistry API v2.0 to get the information for a given CAS RN
@@ -128,14 +100,13 @@ class CASCommonChem:
         >>> cas.name_to_detail("aspirin")["rn"]              # doctest: +SKIP
         '50-78-2'
     """
-    def __init__(self, swagger_file_name='commonchemistry-swagger.json', use_cache: bool = True,
+    def __init__(self, swagger_file_name='commonchemistry-swagger.json',
                  api_key: str = None, api_key_file: str = None):
         """
         Initialize CAS Common Chemistry API client
 
         Args:
             swagger_file_name: Name of the swagger JSON file
-            use_cache: Whether to use cache for lookups
             api_key: Direct API key string (takes precedence over api_key_file)
             api_key_file: Path to file containing API key
 
@@ -157,7 +128,6 @@ class CASCommonChem:
         self.base_url = f"{schemes}://{host}{base_path}"
         self.query_url = ["/detail", "/export", "/search"]
         self.responses = {200: "Success", 400: "Invalid Request", 404: "Invalid Request", 500: "Internal Server Error"}
-        self.use_cache = use_cache
 
         # Handle API key - check multiple sources in priority order
         self.api_key = self._load_api_key(api_key, api_key_file)
@@ -175,7 +145,7 @@ class CASCommonChem:
 
         # One shared transport. Before this the module had no pacing and no
         # retry at all: a throttled request became a "Network Error" entry in
-        # the returned dict, and the cache remembered it. CAS uses its status
+        # the returned dict. CAS uses its status
         # codes honestly --- 404 for an unknown CAS number, 401 for a rejected
         # key --- so the default classifier reads them correctly, and the key
         # goes on the client where every request picks it up.
@@ -221,36 +191,6 @@ class CASCommonChem:
             # No response arrived at all, and it was not a timeout.
             return "Network Error"
         return self.responses.get(exc.status_code, "Unknown Status")
-
-    CACHE_SCHEMA_VERSION = 2
-    """Bumped whenever an entry written by an earlier version must not be
-    served. Version 2 is this change: the old code cached failures, so a CAS
-    number that was looked up during one network outage is on disk as a
-    permanent ``{"found": False, "status": "Network Error"}``. Version 1
-    entries are made unreachable rather than left to be served as fact.
-    """
-
-    def __cache_key__(self) -> tuple:
-        """
-        Identify this client for cache-key purposes.
-
-        The API key is deliberately not part of it: two keys reach the same
-        registry and get the same answer, so keying on it would only mean a new
-        key started from an empty cache. The endpoint and the schema version are
-        what change what a call returns.
-
-        Returns:
-            Tuple of the class path, the configured base URL and
-            [`CACHE_SCHEMA_VERSION`][provesid.cascommonchem.CASCommonChem.CACHE_SCHEMA_VERSION].
-
-        Examples:
-            >>> cas = CASCommonChem.__new__(CASCommonChem)
-            >>> cas.base_url = "https://commonchemistry.cas.org/api"
-            >>> cas.__cache_key__()
-            ('provesid.cascommonchem.CASCommonChem', 'https://commonchemistry.cas.org/api', 2)
-        """
-        return ("provesid.cascommonchem.CASCommonChem", self.base_url,
-                self.CACHE_SCHEMA_VERSION)
 
     def _load_api_key(self, api_key: str = None, api_key_file: str = None) -> str:
         """
@@ -301,7 +241,6 @@ class CASCommonChem:
             'Content-Type': 'application/json'
         }
 
-    @cached(service='cas', skip_if=_lookup_failed)
     def cas_to_detail(self, cas_rn: str, timeout=30):
         """
         Returns a dictionary with the data for a given CAS RN using API v2.0
@@ -328,8 +267,7 @@ class CASCommonChem:
             - synonyms: List of synonyms
             - uri: Compound URI
             The keys are CAS's own, so the set can grow with the API. Nothing
-            is raised: every failure is reported in ``found`` and ``status``,
-            and is not cached.
+            is raised: every failure is reported in ``found`` and ``status``.
 
         Examples:
             >>> cas = CASCommonChem(api_key="your-cas-api-key")
@@ -364,7 +302,6 @@ class CASCommonChem:
         res["found"] = True
         return res
 
-    @cached(service='cas', skip_if=_lookup_failed)
     def name_to_detail(self, name: str, timeout=30):
         """
         Returns compound details for a given name using API v2.0
@@ -399,7 +336,6 @@ class CASCommonChem:
 
         return self.cas_to_detail(hits[0]["rn"])
 
-    @cached(service='cas', skip_if=_lookup_failed)
     def smiles_to_detail(self, smiles: str, timeout=30):
         """
         Look a substance up by structure: search CAS by InChI, keep the exact match.
@@ -421,10 +357,8 @@ class CASCommonChem:
            chloride (65) over rock salt (6), both ``ClNa``. When more than
            one was left, the others are logged at WARNING.
 
-        Each hit costs one detail request the first time it is seen, up to
-        ``CAS_SMILES_MAX_HITS``. The detail answers are cached, and so is the
-        result. A convenience layer over CAS's ``/search`` and ``/detail``
-        calls.
+        Each hit costs one detail request, up to ``CAS_SMILES_MAX_HITS``. A
+        convenience layer over CAS's ``/search`` and ``/detail`` calls.
 
         Args:
             smiles: SMILES string.
@@ -528,38 +462,6 @@ class CASCommonChem:
             '(C2H6O)2'
         """
         return re.sub(r"<[^>]+>", "", formula or "")
-
-    def clear_cache(self):
-        """
-        Delete every cached CAS Common Chemistry answer, in memory and on disk.
-
-        The same as ``provesid.clear_cache(service='cas')``.
-
-        Examples:
-            >>> cas = CASCommonChem(api_key="your-cas-api-key")
-            >>> cas.clear_cache()
-            >>> cas.get_cache_info()['file_count']
-            0
-        """
-        from .cache import clear_cache
-        clear_cache(service='cas')
-
-    def get_cache_info(self):
-        """
-        Size and location of the CAS Common Chemistry cache.
-
-        Returns:
-            The statistics
-            [`provesid.cache.get_cache_info`][provesid.cache.get_cache_info]
-            reports for
-                ``service='cas'``.
-
-        Examples:
-            >>> CASCommonChem(api_key="your-cas-api-key").get_cache_info()['cache_directory'].endswith('cas')
-            True
-        """
-        from .cache import get_cache_info
-        return get_cache_info(service='cas')
 
     @staticmethod
     def _empty_res():

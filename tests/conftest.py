@@ -21,9 +21,7 @@ os.environ.setdefault(
     ),
 )
 
-# Keep the suite out of the developer's real cache. Several tests call
-# provesid.clear_cache(), which since the move off /tmp would otherwise delete
-# responses the developer paid network time for.
+# Keep the suite out of the developer's stored chebifier predictions.
 os.environ.setdefault(
     "PROVESID_CACHE_DIR",
     os.path.join(tempfile.gettempdir(), "provesid_test_cache"),

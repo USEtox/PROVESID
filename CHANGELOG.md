@@ -51,6 +51,52 @@ refer to `opus_audit.md`.
 - The `ChebiSDF.index` entries `inchikey_to_id` and `inchi_to_id` are
   `inchikey_to_ids` and `inchi_to_ids`, and hold lists.
 
+The online cache, from step 2 of the same plan.
+
+### Removed
+
+- **The cache of online answers.** `PubChemAPI`, `PubChemView`,
+  `CASCommonChem`, `OPSIN` and `NCIChemicalIdentifierResolver` ask their
+  service on every call. The cache could return the wrong compound, share one
+  object between callers, and keep an old answer for good. **Save the results
+  you need again**: a second run contacts the services again and can return
+  something else.
+- With it: `use_cache=`, `clear_cache()` and `get_cache_info()` on those
+  clients; `clear_cache`, `get_cache_info`, `get_all_cache_info`,
+  `get_cache_size`, `export_cache`, `import_cache`,
+  `set_cache_warning_threshold`, `enable_cache_warnings`, `CACHE_SERVICES` and
+  `CACHE_KEY_VERSION` from `provesid`; `@cached` and `CacheManager` from
+  `provesid.cache`.
+- Files that earlier versions stored are no longer read, and upgrading does not
+  remove them. Every folder in `~/.cache/provesid` (or `PROVESID_CACHE_DIR`)
+  except `chebifier` can be deleted.
+
+### Fixed
+
+- **A NumPy CID returned another compound (C-1).** All `np.int64` values shared
+  one cache key, so looping over a DataFrame's CIDs gave the first compound
+  every time. **Tables built that way should be rebuilt.**
+- **Chebifier predictions were mixed and frozen (T-2).** Every custom
+  `model_configs` had the same key, a failed prediction was stored as "no
+  class", and wrong element mappings (T-1) outlived their correction. The key
+  now covers the content of the configuration, the installed package versions
+  and the mapping files; failures are logged and tried again; files are
+  written safely. Earlier predictions are computed again.
+- `chebifier_version` is the installed version. It was always the pinned one.
+
+### Changed
+
+- A value repeated within one call is looked up once by `Search.search`,
+  `OPSIN.get_id_from_list`, `ChEBI.batch_get_compounds`,
+  `PubChemView.batch_extract_properties`, the resolver's `batch_resolve` and
+  `resolve_multiple`, and `ChebifierClassifier.classify`. The rows are the
+  same as before. `online_fallbacks` and `online_resolved` count distinct
+  queries.
+- `resolve_names=True` reads class names from chebifier's ChEBI snapshot, not
+  from the ChEBI web service. A class missing there appears as `CHEBI:<id>`.
+- `provesid.cache` holds one class, `ResultStore`, which keeps chebifier's
+  predictions: `clf.cache.info()` and `clf.cache.clear()`.
+
 Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 
@@ -79,8 +125,6 @@ constants and boiling points as a data source.
 - `PubChemView.get_heading_annotations(heading)` and `get_annotation_page()`:
   one heading across every compound, through PUG-View's annotations service,
   with the depositor, the linked CIDs and the depositor's reference per value.
-- `PubChemView.CACHE_SCHEMA_VERSION` is 3, so no cached version-2 entry (with
-  its Henry's constants read as pressures) is served again.
 
 ## [0.9.0] - 2026-10-13
 

@@ -104,8 +104,8 @@ smiles = NCIChemicalIdentifierResolver().resolve("50-00-0", "smiles")  # "C=O"
 ```
 
 The online clients share one transport. It paces requests per host, retries
-what is worth retrying, and stops asking a host that has said to wait. Their
-answers are cached on disk under `~/.cache/provesid/`, or `PROVESID_CACHE_DIR`.
+what is worth retrying, and stops asking a host that has said to wait. Nothing
+is stored between calls, so save the results you need again.
 
 The CAS Common Chemistry key is stored once and picked up by every later
 `CASCommonChem()`:

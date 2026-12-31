@@ -5,8 +5,34 @@ Every web client in PROVESID — `PubChemAPI`, `PubChemView`,
 makes its requests through one shared transport,
 [`provesid.http`](../api/http.md). It decides how long to wait between
 requests, when a failure is worth retrying, and how long to back off, so the
-answer is the same for every service. Successful answers are also cached on
-disk; see [Caching](caching.md).
+answer is the same for every service.
+
+## Nothing is stored
+
+Every call asks the service. No answer is kept, in memory or on disk, so a
+result is always what the service says now, and a failure is never remembered.
+Three things follow:
+
+- **Save results you need again.** The services change, so a second run can
+  return something else. Write the table a study depends on to a file, and
+  keep the date with it.
+- **A batch asks once per distinct value.** `Search.search`, the
+  `batch_*` methods and `OPSIN.get_id_from_list` look a repeated value up once
+  per call. A loop of your own has to remove its duplicates itself.
+- **An interrupted batch starts over.** Split a long list into parts, and save
+  each part as it finishes.
+
+For several properties of one compound, call
+[`PubChemView.extract_all_experimental_properties`][provesid.pubchemview.PubChemView.extract_all_experimental_properties],
+which is one request. Each `get_*` call for a single property is a request of
+its own.
+
+Versions up to 0.9.0 did cache answers, in one folder per service under
+`~/.cache/provesid` (Linux), `~/Library/Caches/provesid` (macOS),
+`%LOCALAPPDATA%\USEtox\provesid\Cache` (Windows) or `PROVESID_CACHE_DIR`.
+Those files are no longer read, and upgrading does not remove them. You can
+delete every folder there except `chebifier`, which holds
+[stored predictions](chebifier.md#stored-predictions).
 
 ## Exceptions
 

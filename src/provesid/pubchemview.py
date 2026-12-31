@@ -12,8 +12,10 @@ compound's record, walks it, and turns every value into a
 holds the numbers recovered from PubChem's prose (see
 [`provesid.pubchemview_parse`][provesid.pubchemview_parse]).
 
-Every call needs the network and is cached. There is no offline copy of this
-data.
+Every call needs the network: there is no offline copy of this data, and
+nothing is kept between calls. For several properties of one compound, use
+[`extract_all_experimental_properties`][provesid.pubchemview.PubChemView.extract_all_experimental_properties],
+which fetches all of them in one request; each ``get_*`` call costs its own.
 
 Examples:
     >>> from provesid import PubChemView
@@ -31,7 +33,6 @@ from typing import Dict, Iterator, List, Optional, Any, Tuple, Union
 from dataclasses import dataclass
 import pandas as pd
 import re
-from .cache import cached, is_empty_result
 from .http import HTTPClient, ServiceError, NotFoundError
 from .pubchem import RETRY_WAIT_BUDGET, pugview_classify
 from .pubchemview_parse import ParsedValue, parse_value
@@ -88,7 +89,7 @@ class PubChemViewError(ServiceError):
     Raised on its own when a request could not be completed --- a
     ``ServerBusy`` that outlasted the retries, a throttled host. The
     ``extract_*`` and ``get_property_table`` methods let it through rather
-    than report "no data", so a failure is never cached as absence.
+    than report "no data", so a failure is never mistaken for absence.
 
     Examples:
         >>> issubclass(PubChemViewNotFoundError, PubChemViewError)
@@ -146,7 +147,7 @@ class PubChemView:
     """
 
     def __init__(self, base_url: str = "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view",
-                 timeout: int = 30, max_retries: int = 3, backoff_factor: float = 1.0, use_cache: bool = True):
+                 timeout: int = 30, max_retries: int = 3, backoff_factor: float = 1.0):
         """
         Initialize PubChemView API client
 
@@ -155,11 +156,9 @@ class PubChemView:
             timeout: Request timeout in seconds
             max_retries: Maximum number of retry attempts
             backoff_factor: Backoff factor for retries
-            use_cache: Whether to use cache for lookups (default: True).
-                      When False, skips cache lookup but still stores results.
 
         Examples:
-            >>> view = PubChemView(timeout=60, use_cache=False)
+            >>> view = PubChemView(timeout=60)
             >>> view.base_url, view.timeout
             ('https://pubchem.ncbi.nlm.nih.gov/rest/pug_view', 60)
         """
@@ -168,7 +167,6 @@ class PubChemView:
         self.max_retries = max_retries
         self.backoff_factor = backoff_factor
         self.logger = logging.getLogger(__name__)
-        self.use_cache = use_cache
 
         # One shared transport. PubChem describes every error in the body, so
         # it supplies its own classifier rather than trusting the status code:
@@ -239,65 +237,6 @@ class PubChemView:
         it takes in a URL. [`get_property`][provesid.pubchemview.PubChemView.get_property]
         looks a heading up here and otherwise swaps its spaces for ``+``, so
         a heading missing from this dict still works."""
-
-    CACHE_SCHEMA_VERSION = 3
-    """Bumped whenever the *shape* of what a cached method returns changes, so
-    that entries written by an earlier version become unreachable instead of
-    being deserialised into the wrong structure. Version 2 introduced
-    ``PropertyData.parsed``: a version-1 entry unpickles into an object with
-    no such attribute, and every caller that reads it would raise. Version 3
-    gave [`ParsedValue`][provesid.pubchemview_parse.ParsedValue] its
-    ``pressure_pa`` and the property table its ``PressurePa`` column, and
-    re-reads every Henry's law constant, which version 2 parsed as a pressure.
-    """
-
-    def __cache_key__(self) -> tuple:
-        """
-        Identify this client for cache-key purposes.
-
-        Only the endpoint distinguishes two clients' results; timeout, retry and
-        ``use_cache`` settings change how a call is made, not what it returns.
-        The schema version is part of the key so that an upgrade cannot serve a
-        stale entry of the previous shape.
-
-        Returns:
-            Tuple of the class path, the configured base URL and
-            [`CACHE_SCHEMA_VERSION`][provesid.pubchemview.PubChemView.CACHE_SCHEMA_VERSION].
-        """
-        return ("provesid.pubchemview.PubChemView", self.base_url,
-                self.CACHE_SCHEMA_VERSION)
-
-    def clear_cache(self):
-        """
-        Delete every cached PUG-View answer, in memory and on disk.
-
-        The same as ``provesid.clear_cache(service='pubchemview')``.
-
-        Examples:
-            >>> view = PubChemView()
-            >>> view.clear_cache()
-            >>> view.get_cache_info()['file_count']
-            0
-        """
-        from .cache import clear_cache
-        clear_cache(service='pubchemview')
-
-    def get_cache_info(self) -> Dict[str, Any]:
-        """
-        Size and location of the PUG-View cache.
-
-        Returns:
-            The statistics
-            [`provesid.cache.get_cache_info`][provesid.cache.get_cache_info]
-            reports for
-                ``service='pubchemview'``.
-
-        Examples:
-            >>> PubChemView().get_cache_info()['cache_directory'].endswith('pubchemview')
-            True
-        """
-        from .cache import get_cache_info
-        return get_cache_info(service='pubchemview')
 
     @property
     def min_request_interval(self) -> float:
@@ -379,7 +318,6 @@ class PubChemView:
         """
         return self._http.get_json(url)
 
-    @cached(service='pubchemview')
     def get_experimental_properties(self, cid: Union[int, str]) -> Dict[str, Any]:
         """
         Get all experimental properties for a compound
@@ -404,7 +342,6 @@ class PubChemView:
         url = f"{self.base_url}/data/compound/{cid}/JSON?heading=Experimental+Properties"
         return self._make_request(url)
 
-    @cached(service='pubchemview')
     def get_property(self, cid: Union[int, str], property_name: str) -> Dict[str, Any]:
         """
         Get a specific property for a compound
@@ -550,7 +487,6 @@ class PubChemView:
         markup = value.get("StringWithMarkup") or []
         return bool((markup and markup[0].get("String")) or value.get("Number"))
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def extract_property_data(self, cid: Union[int, str], property_name: str) -> List[PropertyData]:
         """
         Extract structured property data for a specific property.
@@ -572,7 +508,7 @@ class PubChemView:
                 a PUG-View ``ServerBusy`` response that survived every retry.
                 This is deliberately *not* reported as an empty list: a
                 transient failure must stay distinguishable from real absence,
-                or it gets cached as "no data" and never retried.
+                or an outage would be recorded as "no data".
 
         Examples:
             >>> view = PubChemView()
@@ -607,7 +543,6 @@ class PubChemView:
                 for heading, item in self._iter_information(response)
                 if self._carries_a_value(item)]
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def extract_all_experimental_properties(self, cid: Union[int, str]) -> Dict[str, List[PropertyData]]:
         """
         Extract all experimental properties for a compound in structured format
@@ -659,7 +594,6 @@ class PubChemView:
                 self._extract_value_info(item, heading))
         return grouped
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_available_properties(self, cid: Union[int, str]) -> List[str]:
         """
         Get list of available experimental properties for a compound
@@ -685,7 +619,6 @@ class PubChemView:
         except PubChemViewNotFoundError:
             return []
 
-    @cached(service='pubchemview', skip_if=lambda result: not result.get('values'))
     def get_property_summary(self, cid: Union[int, str], property_name: str) -> Dict[str, Any]:
         """
         Get a summary of a property including all values, units, and references
@@ -741,12 +674,11 @@ class PubChemView:
         return summary
 
     # Convenience methods for common properties
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_melting_point(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get melting point data for a compound.
 
-        ``extract_property_data(cid, "Melting Point")``, cached separately.
+        ``extract_property_data(cid, "Melting Point")``.
 
         Args:
             cid: PubChem Compound ID
@@ -763,12 +695,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "Melting Point")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_boiling_point(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get boiling point data for a compound.
 
-        ``extract_property_data(cid, "Boiling Point")``, cached separately.
+        ``extract_property_data(cid, "Boiling Point")``.
 
         Args:
             cid: PubChem Compound ID
@@ -785,12 +716,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "Boiling Point")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_density(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get density data for a compound.
 
-        ``extract_property_data(cid, "Density")``, cached separately.
+        ``extract_property_data(cid, "Density")``.
 
         Args:
             cid: PubChem Compound ID
@@ -807,12 +737,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "Density")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_solubility(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get solubility data for a compound.
 
-        ``extract_property_data(cid, "Solubility")``, cached separately.
+        ``extract_property_data(cid, "Solubility")``.
 
         Args:
             cid: PubChem Compound ID
@@ -829,12 +758,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "Solubility")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_flash_point(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get flash point data for a compound.
 
-        ``extract_property_data(cid, "Flash Point")``, cached separately.
+        ``extract_property_data(cid, "Flash Point")``.
 
         Args:
             cid: PubChem Compound ID
@@ -851,12 +779,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "Flash Point")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_vapor_pressure(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get vapor pressure data for a compound.
 
-        ``extract_property_data(cid, "Vapor Pressure")``, cached separately.
+        ``extract_property_data(cid, "Vapor Pressure")``.
 
         Args:
             cid: PubChem Compound ID
@@ -873,12 +800,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "Vapor Pressure")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_viscosity(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get viscosity data for a compound.
 
-        ``extract_property_data(cid, "Viscosity")``, cached separately.
+        ``extract_property_data(cid, "Viscosity")``.
 
         Args:
             cid: PubChem Compound ID
@@ -895,12 +821,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "Viscosity")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_logp(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get LogP data for a compound.
 
-        ``extract_property_data(cid, "LogP")``, cached separately.
+        ``extract_property_data(cid, "LogP")``.
 
         Args:
             cid: PubChem Compound ID
@@ -917,12 +842,11 @@ class PubChemView:
         """
         return self.extract_property_data(cid, "LogP")
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_refractive_index(self, cid: Union[int, str]) -> List[PropertyData]:
         """
         Get refractive index data for a compound.
 
-        ``extract_property_data(cid, "Refractive Index")``, cached separately.
+        ``extract_property_data(cid, "Refractive Index")``.
 
         Args:
             cid: PubChem Compound ID
@@ -944,9 +868,15 @@ class PubChemView:
         """
         Extract multiple properties for a compound
 
+        One request per distinct heading. From two headings on,
+        [`extract_all_experimental_properties`][provesid.pubchemview.PubChemView.extract_all_experimental_properties]
+        is cheaper when they are all experimental ones: it fetches every
+        experimental heading in a single request.
+
         Args:
             cid: PubChem Compound ID
-            property_names: List of property names to extract
+            property_names: List of property names to extract. A repeated name
+                is fetched once.
 
         Returns:
             Dictionary mapping property names to PropertyData lists.
@@ -965,7 +895,7 @@ class PubChemView:
             {'Melting Point': 7, 'Boiling Point': 4}
         """
         results = {}
-        for prop_name in property_names:
+        for prop_name in dict.fromkeys(property_names):   # each heading once
             try:
                 results[prop_name] = self.extract_property_data(cid, prop_name)
             except Exception as e:
@@ -1037,7 +967,6 @@ class PubChemView:
     [`get_property_table`][provesid.pubchemview.PubChemView.get_property_table]
     returns, in order."""
 
-    @cached(service='pubchemview', skip_if=is_empty_result)
     def get_property_table(self, cid: Union[int, str], property_name: str) -> pd.DataFrame:
         """
         Get a table of property values, parsed into numbers, with references.
@@ -1145,7 +1074,6 @@ class PubChemView:
     [`get_heading_annotations`][provesid.pubchemview.PubChemView.get_heading_annotations]
     returns, in order."""
 
-    @cached(service='pubchemview')
     def get_annotation_page(self, heading: str, page: int = 1,
                             heading_type: str = "Compound") -> Dict[str, Any]:
         """
@@ -1172,10 +1100,11 @@ class PubChemView:
             PubChemViewError: If the request could not be completed.
 
         Note:
-            Pages are cached like every PUG-View answer. PubChem adds
-            depositions over time, so a long-lived cache serves the heading as
-            it stood when the page was first fetched; clear the cache to
-            re-read it.
+            PubChem adds depositions over time. To work from a fixed state,
+            save the pages of
+            [`get_annotation_pages`][provesid.pubchemview.PubChemView.get_annotation_pages]
+            and rebuild the table with
+            [`annotations_to_table`][provesid.pubchemview.PubChemView.annotations_to_table].
 
         Examples:
             >>> view = PubChemView()
@@ -1387,11 +1316,6 @@ class PubChemView:
 
 
 # Convenience functions for easy access.
-#
-# These are not cached themselves: each one delegates to a cached PubChemView
-# method, so a second cache here would keep a duplicate copy of the same payload
-# on disk — and one whose key does not carry PubChemView.CACHE_SCHEMA_VERSION,
-# which is how an upgrade would end up serving an entry of the previous shape.
 def get_experimental_property(cid: Union[int, str], property_name: str) -> List[PropertyData]:
     """
     Convenience function to get experimental property data

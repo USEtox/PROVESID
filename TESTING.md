@@ -84,14 +84,6 @@ the MyST tutorials, which needs the network.
 - 🔐 **CAS Common Chemistry** - Requires API key
   - Skipped automatically when no key is available
 
-## Cache Tests
-
-All APIs include cache functionality tests:
-- Service-specific caching
-- Cache clearing
-- Cache information retrieval
-- `use_cache` property functionality
-
 ## Coverage Reports
 
 Generate coverage reports locally:

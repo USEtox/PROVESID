@@ -70,9 +70,9 @@ export PROVESID_DATA_DIR=/data/provesid
 ```
 
 Every client and every `datasets` function also takes `data_dir=`. The data
-directory holds data you would have to download again; the
-[response cache](caching.md) is a separate directory of things that can be
-re-fetched at any time.
+directory holds data you would have to download again. Chebifier's
+[stored predictions](chebifier.md#stored-predictions) are in a separate
+directory, and can be computed again at any time.
 
 ## What `Search` does when one is missing
 

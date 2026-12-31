@@ -28,7 +28,7 @@ import pytest
 # A stray analysis script that reads a CSV at import time; not package code.
 collect_ignore = ["provesid/data"]
 
-# Several examples clear or fill the cache. Keep them out of the user's.
+# Keep the examples out of the user's stored chebifier predictions.
 os.environ.setdefault(
     "PROVESID_CACHE_DIR", os.path.join(tempfile.gettempdir(), "provesid_doctest_cache")
 )

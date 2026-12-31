@@ -18,7 +18,6 @@ import logging
 import re
 from typing import Dict, List, Union, Optional, Any
 from urllib.parse import quote
-from .cache import cached, is_empty_result
 from .http import (
     HTTPClient,
     Outcome,
@@ -476,7 +475,7 @@ def pugrest_classify(response: requests.Response) -> Outcome:
 
     PubChem's status codes are not a reliable guide on their own: under load it
     answers with ``PUGREST.ServerBusy`` behind a 404 as readily as behind a
-    503, and treating that as absence caches a momentary outage as fact (see
+    503, and treating that as absence reports a momentary outage as fact (see
     §17.6 of the refactor plan). The fault code in the body is what the service
     always sends, so it is what decides.
 
@@ -539,24 +538,6 @@ def pugview_classify(response: requests.Response) -> Outcome:
     return _classify_fault(response, Outcome.ABSENT)
 
 
-def _synonyms_incomplete(result: Any) -> bool:
-    """
-    Report whether a property result carries a failed synonym fetch.
-
-    ``get_compound_properties`` returns the properties it did retrieve even when
-    the follow-up synonym request failed, so the dict looks successful while its
-    ``synonyms`` entry is missing. Caching that would make the gap permanent, so
-    it is passed to [`cached`][provesid.cache.cached] as a ``skip_if`` predicate.
-
-    Args:
-        result: Return value of ``get_compound_properties``.
-
-    Returns:
-        True when the result records a synonym fetch error.
-    """
-    return isinstance(result, dict) and result.get('synonyms_error') is not None
-
-
 class PubChemAPI:
     """
     A Python interface to the PubChem REST API (PUG-REST)
@@ -565,10 +546,11 @@ class PubChemAPI:
     chemical compound, substance, and assay information.
 
     Every method sends at least one request, paced to PubChem's limit of five
-    per second per address, and most are cached (see
-    [`provesid.cache`][provesid.cache]). For the ~1.4 M compounds with a CAS
-    number, the offline [`PubChemID`][provesid.pubchem_id.PubChemID] answers
-    identifier lookups with no network at all.
+    per second per address, and nothing is kept between calls: asking twice
+    sends two requests. Save the answers a later run must reproduce. For the
+    ~1.4 M compounds with a CAS number, the offline
+    [`PubChemID`][provesid.pubchem_id.PubChemID] answers identifier lookups
+    with no network at all.
 
     The methods fall into three groups: the raw calls, which return
     PUG-REST's own JSON with at most one wrapper removed
@@ -593,27 +575,20 @@ class PubChemAPI:
         {'IdentifierList': {'CID': [2244, 5161, 68484]}}
     """
 
-    def __init__(self, base_url: str = pugrest_prolog, pause_time: float = pause_between_calls, use_cache: bool = True):
+    def __init__(self, base_url: str = pugrest_prolog, pause_time: float = pause_between_calls):
         """
         Initialize PubChem API client
 
         Args:
             base_url: Base URL for PubChem REST API
             pause_time: Minimum time between API calls in seconds
-            use_cache: Whether to use cache for lookups (default: True).
-                      When False, skips cache lookup but still stores results.
-
-        Note:
-            Caching is now unlimited by default with persistent storage.
-            Use provesid.cache functions for cache management.
 
         Examples:
-            >>> api = PubChemAPI(pause_time=0.5, use_cache=False)
+            >>> api = PubChemAPI(pause_time=0.5)
             >>> api.base_url, api.pause_time
             ('https://pubchem.ncbi.nlm.nih.gov/rest/pug', 0.5)
         """
         self.base_url = base_url.rstrip('/')
-        self.use_cache = use_cache
         self.logger = logging.getLogger(__name__)
 
         # One shared transport. PUG-REST describes every error in the body, so
@@ -674,57 +649,6 @@ class PubChemAPI:
             0.0
         """
         return self._http.last_request_time
-
-    def __cache_key__(self) -> tuple:
-        """
-        Identify this client for cache-key purposes.
-
-        Only the endpoint distinguishes two clients' results; the pause time and
-        the ``use_cache`` flag change how a call is made, not what it returns.
-        Returning a stable value instead of the default object ``repr`` is what
-        lets a cache entry written in one process be found in the next.
-
-        Returns:
-            Tuple of the class path and the configured base URL.
-        """
-        return ("provesid.pubchem.PubChemAPI", self.base_url)
-
-    def clear_cache(self):
-        """
-        Delete every cached PubChem PUG-REST answer, in memory and on disk.
-
-        The same as ``provesid.clear_cache(service='pubchem')``. Other services'
-        entries are kept.
-
-        Examples:
-            >>> api = PubChemAPI()
-            >>> api.clear_cache()
-            >>> api.get_cache_info()['file_count']
-            0
-        """
-        from .cache import clear_cache
-        clear_cache(service='pubchem')
-
-    def get_cache_info(self) -> Dict[str, Any]:
-        """
-        Size and location of the PubChem PUG-REST cache.
-
-        Returns:
-            The statistics
-            [`provesid.cache.get_cache_info`][provesid.cache.get_cache_info]
-            reports for
-                ``service='pubchem'``: ``cache_directory``, ``memory_entries``,
-                ``disk_entries``, ``file_count``, ``total_size_bytes``,
-                ``total_size_mb``, ``total_size_gb``, ``warning_threshold_gb``
-                and ``warnings_enabled``.
-
-        Examples:
-            >>> info = PubChemAPI().get_cache_info()
-            >>> info['cache_directory'].endswith('pubchem')
-            True
-        """
-        from .cache import get_cache_info
-        return get_cache_info(service='pubchem')
 
     def _rate_limit(self):
         """
@@ -859,8 +783,7 @@ class PubChemAPI:
         else:
             return response.text
 
-    # Public cached methods
-    @cached(service='pubchem')
+    # Compound methods
     def get_compound_by_cid(self, cid: Union[int, str], output_format: str = OutputFormat.JSON) -> Any:
         """
         Get compound record by CID
@@ -901,29 +824,6 @@ class PubChemAPI:
 
         return result
 
-    def _get_compounds_by_name_impl(self, name: str, output_format: str = OutputFormat.JSON,
-                                   name_type: str = "complete") -> Any:
-        """Implementation method for get_compounds_by_name with caching"""
-        url = self._build_url(Domain.COMPOUND, CompoundDomainNamespace.NAME, name,
-                             Operation.RECORD, output_format, name_type=name_type)
-        response = self._make_request(url)
-        result = self._parse_response(response, output_format)
-
-        # For JSON format, automatically extract the compound data from the wrapper
-        if output_format == OutputFormat.JSON and isinstance(result, dict):
-            if "PC_Compounds" in result and isinstance(result["PC_Compounds"], list) and len(result["PC_Compounds"]) > 0:
-                # If there's only one compound, return it directly, otherwise return the list
-                if len(result["PC_Compounds"]) == 1:
-                    return result["PC_Compounds"][0]
-                else:
-                    return result["PC_Compounds"]
-
-        return result
-
-    # version=2: name_type's default became "complete". A key holds only the
-    # arguments passed, so without the bump a call that omits name_type
-    # would still be served the "word" answer cached under the old default.
-    @cached(service='pubchem', version=2)
     def get_compounds_by_name(self, name: str, output_format: str = OutputFormat.JSON,
                              name_type: str = "complete") -> Any:
         """
@@ -969,25 +869,6 @@ class PubChemAPI:
 
         return result
 
-    def _get_compounds_by_smiles_impl(self, smiles: str, output_format: str = OutputFormat.JSON) -> Any:
-        """Implementation method for get_compounds_by_smiles with caching"""
-        url = self._build_url(Domain.COMPOUND, CompoundDomainNamespace.SMILES, smiles,
-                             Operation.RECORD, output_format)
-        response = self._make_request(url)
-        result = self._parse_response(response, output_format)
-
-        # For JSON format, automatically extract the compound data from the wrapper
-        if output_format == OutputFormat.JSON and isinstance(result, dict):
-            if "PC_Compounds" in result and isinstance(result["PC_Compounds"], list) and len(result["PC_Compounds"]) > 0:
-                # If there's only one compound, return it directly, otherwise return the list
-                if len(result["PC_Compounds"]) == 1:
-                    return result["PC_Compounds"][0]
-                else:
-                    return result["PC_Compounds"]
-
-        return result
-
-    @cached(service='pubchem')
     def get_compounds_by_smiles(self, smiles: str, output_format: str = OutputFormat.JSON) -> Any:
         """
         Get compounds by SMILES
@@ -1029,25 +910,6 @@ class PubChemAPI:
 
         return result
 
-    def _get_compounds_by_inchikey_impl(self, inchikey: str, output_format: str = OutputFormat.JSON) -> Any:
-        """Implementation method for get_compounds_by_inchikey with caching"""
-        url = self._build_url(Domain.COMPOUND, CompoundDomainNamespace.INCHIKEY, inchikey,
-                             Operation.RECORD, output_format)
-        response = self._make_request(url)
-        result = self._parse_response(response, output_format)
-
-        # For JSON format, automatically extract the compound data from the wrapper
-        if output_format == OutputFormat.JSON and isinstance(result, dict):
-            if "PC_Compounds" in result and isinstance(result["PC_Compounds"], list) and len(result["PC_Compounds"]) > 0:
-                # If there's only one compound, return it directly, otherwise return the list
-                if len(result["PC_Compounds"]) == 1:
-                    return result["PC_Compounds"][0]
-                else:
-                    return result["PC_Compounds"]
-
-        return result
-
-    @cached(service='pubchem')
     def get_compounds_by_inchikey(self, inchikey: str, output_format: str = OutputFormat.JSON) -> Any:
         """
         Get compounds by InChIKey
@@ -1084,13 +946,35 @@ class PubChemAPI:
 
         return result
 
-    @cached(service='pubchem')
-    def _cached_get_compound_properties(self, cid: Union[int, str],
-                                       properties_tuple: tuple,
-                                       include_synonyms: bool = True,
-                                       output_format: str = OutputFormat.JSON) -> Dict[str, Any]:
-        """Cached implementation of get_compound_properties"""
-        properties = list(properties_tuple)
+    def get_compound_properties(self, cid: Union[int, str],
+                               properties: List[str],
+                               include_synonyms: bool = True,
+                               output_format: str = OutputFormat.JSON) -> Dict[str, Any]:
+        """
+        Get compound properties and synonyms by CID with direct property access
+
+        Args:
+            cid: Single Compound ID
+            properties: List of property names
+            include_synonyms: Whether to include synonyms in the output
+            output_format: Desired output format
+
+        Returns:
+            Dictionary with properties directly accessible at top level,
+            plus 'success', 'cid', 'synonyms', and 'error' metadata keys.
+            A failed request is reported in the dict, with ``success=False``
+            and the message in ``error``, rather than raised. A synonym
+            lookup that failed while the properties succeeded is recorded in
+            ``synonyms_error``.
+
+        Examples:
+            >>> api = PubChemAPI()
+            >>> api.get_compound_properties(2244, ["MolecularFormula", "MolecularWeight"],
+            ...                             include_synonyms=False)  # doctest: +SKIP
+            {'CID': 2244, 'MolecularFormula': 'C9H8O4', 'MolecularWeight': '180.16', 'success': True, 'cid': 2244, 'error': None}
+            >>> api.get_compound_properties(2244, ["MolecularFormula"])["synonyms"][:3]  # doctest: +SKIP
+            ['aspirin', 'ACETYLSALICYLIC ACID', '50-78-2']
+        """
         try:
             props_str = ','.join(properties)
             operation = f"{Operation.PROPERTY}/{props_str}"
@@ -1107,7 +991,7 @@ class PubChemAPI:
                     synonyms_data = self.get_compound_synonyms(cid, output_format)
                 except Exception as e:
                     # Don't fail the whole request if synonyms fail, but record
-                    # the failure so the partial result is not cached.
+                    # the failure so the gap is not read as "no synonyms".
                     logging.warning(f"Synonym lookup failed for CID {cid}: {e}")
                     synonyms_data = []
                     synonyms_error = str(e)
@@ -1150,40 +1034,6 @@ class PubChemAPI:
                 result['synonyms'] = None
             return result
 
-    @cached(service='pubchem', skip_if=_synonyms_incomplete)
-    def get_compound_properties(self, cid: Union[int, str],
-                               properties: List[str],
-                               include_synonyms: bool = True,
-                               output_format: str = OutputFormat.JSON) -> Dict[str, Any]:
-        """
-        Get compound properties and synonyms by CID with direct property access
-
-        Args:
-            cid: Single Compound ID
-            properties: List of property names
-            include_synonyms: Whether to include synonyms in the output
-            output_format: Desired output format
-
-        Returns:
-            Dictionary with properties directly accessible at top level,
-            plus 'success', 'cid', 'synonyms', and 'error' metadata keys.
-            A failed request is reported in the dict, with ``success=False``
-            and the message in ``error``, rather than raised. A synonym
-            lookup that failed while the properties succeeded is recorded in
-            ``synonyms_error``, and such a result is not cached.
-
-        Examples:
-            >>> api = PubChemAPI()
-            >>> api.get_compound_properties(2244, ["MolecularFormula", "MolecularWeight"],
-            ...                             include_synonyms=False)  # doctest: +SKIP
-            {'CID': 2244, 'MolecularFormula': 'C9H8O4', 'MolecularWeight': '180.16', 'success': True, 'cid': 2244, 'error': None}
-            >>> api.get_compound_properties(2244, ["MolecularFormula"])["synonyms"][:3]  # doctest: +SKIP
-            ['aspirin', 'ACETYLSALICYLIC ACID', '50-78-2']
-        """
-        # Convert list to tuple for caching
-        properties_tuple = tuple(properties)
-        return self._cached_get_compound_properties(cid, properties_tuple, include_synonyms, output_format)
-
     def _build_post_url(self, domain: str, namespace: str,
                         operation: Optional[str] = None,
                         output_format: str = OutputFormat.JSON) -> str:
@@ -1217,8 +1067,8 @@ class PubChemAPI:
             url_parts.append(output_format)
         return '/'.join(url_parts)
 
-    @cached(service='pubchem', skip_if=is_empty_result)
-    def _get_property_rows(self, cids_tuple: tuple, properties_tuple: tuple) -> List[Dict[str, Any]]:
+    def _get_property_rows(self, cids: List[Union[int, str]],
+                           properties: List[str]) -> List[Dict[str, Any]]:
         """
         Fetch one ``PropertyTable`` covering several CIDs in a single request.
 
@@ -1229,8 +1079,8 @@ class PubChemAPI:
         ceiling.
 
         Args:
-            cids_tuple: CIDs to look up, as a tuple so the result is cacheable.
-            properties_tuple: Property names, as a tuple for the same reason.
+            cids: CIDs to look up.
+            properties: Property names.
 
         Returns:
             The rows of ``PropertyTable.Properties``, one per CID that PubChem
@@ -1241,10 +1091,8 @@ class PubChemAPI:
         Raises:
             PubChemError: If the request could not be completed. A failed fetch
                 is never reported as an empty list, so a transient error cannot
-                be mistaken for — or cached as — "these compounds have no data".
+                be mistaken for "these compounds have no data".
         """
-        cids = list(cids_tuple)
-        properties = list(properties_tuple)
         operation = f"{Operation.PROPERTY}/{','.join(properties)}"
         identifiers = ','.join(str(cid) for cid in cids)
 
@@ -1324,7 +1172,7 @@ class PubChemAPI:
         rows: List[Dict[str, Any]] = []
         for start in range(0, len(unique_cids), chunk_size):
             chunk = unique_cids[start:start + chunk_size]
-            rows.extend(self._get_property_rows(tuple(chunk), tuple(properties)))
+            rows.extend(self._get_property_rows(chunk, properties))
         return rows
 
     def get_compound_properties_batch(self, cids: List[Union[int, str]],
@@ -1361,11 +1209,8 @@ class PubChemAPI:
 
         Note:
             This asks PubChem about ``chunk_size`` compounds per request rather
-            than one compound per request, so it does not share cache entries
-            with
-            [`get_compound_properties`][provesid.pubchem.PubChemAPI.get_compound_properties].
-            Synonyms are not included; they need one request per compound,
-            which defeats the point of batching. Use
+            than one compound per request. Synonyms are not included; they need
+            one request per compound, which defeats the point of batching. Use
             [`get_compound_synonyms`][provesid.pubchem.PubChemAPI.get_compound_synonyms]
             where they are needed.
 
@@ -1414,7 +1259,6 @@ class PubChemAPI:
 
         return results
 
-    @cached(service='pubchem', skip_if=is_empty_result)
     def get_compound_synonyms(self, cid: Union[int, str], output_format: str = OutputFormat.JSON) -> List[str]:
         """
         Get compound synonyms by CID
@@ -1430,7 +1274,7 @@ class PubChemAPI:
         Raises:
             PubChemError: If the request could not be completed. A failed fetch
                 is never reported as an empty list, so that a transient error
-                does not get cached as "this compound has no synonyms".
+                does not read as "this compound has no synonyms".
 
         Examples:
             >>> api = PubChemAPI()
@@ -1455,10 +1299,6 @@ class PubChemAPI:
         # Return empty list if no synonyms found
         return []
 
-    # version=2: name_type's default became "complete". A key holds only the
-    # arguments passed, so without the bump a call that omits name_type
-    # would still be served the "word" answer cached under the old default.
-    @cached(service='pubchem', version=2)
     def get_cids_by_name(self, name: str, output_format: str = OutputFormat.JSON,
                         name_type: str = "complete", domain: str = Domain.COMPOUND) -> Any:
         """
@@ -1529,7 +1369,6 @@ class PubChemAPI:
         # Return original response for non-JSON formats or if structure is different
         return parsed_response
 
-    @cached(service='pubchem')
     def get_cids_by_smiles(self, smiles: str, output_format: str = OutputFormat.JSON) -> Any:
         """
         Get CIDs by SMILES
@@ -1567,7 +1406,6 @@ class PubChemAPI:
         # Return original response for non-JSON formats or if structure is different
         return parsed_response
 
-    @cached(service='pubchem')
     def get_cids_by_inchikey(self, inchikey: str, output_format: str = OutputFormat.JSON) -> Any:
         """
         Get CIDs by InChI Key
@@ -1604,7 +1442,6 @@ class PubChemAPI:
         # Return original response for non-JSON formats or if structure is different
         return parsed_response
 
-    @cached(service='pubchem')
     def get_cids_by_inchi(self, inchi: str) -> List[int]:
         """
         Get CIDs by InChI, sending the InChI in a POST body.
@@ -1646,7 +1483,6 @@ class PubChemAPI:
                 raise PubChemNotFoundError(f"No CIDs found for InChI: {inchi}")
         return []
 
-    @cached(service='pubchem')
     def get_cids_by_formula(self, formula: str, output_format: str = OutputFormat.JSON,
                            allow_other_elements: bool = False) -> Any:
         """
@@ -1676,24 +1512,6 @@ class PubChemAPI:
         return self._parse_response(response, output_format)
 
     # Structure search methods
-    def _make_options_hashable(self, **options: Any) -> tuple:
-        """Convert options dict to a hashable tuple for caching"""
-        if not options:
-            return ()
-        # Sort items to ensure consistent hashing
-        sorted_items = tuple(sorted(options.items()))
-        return sorted_items
-
-    @cached(service='pubchem')
-    def _cached_substructure_search(self, query: str, query_type: str, output_format: str, options_tuple: tuple) -> Any:
-        """Cached implementation of substructure search"""
-        options = dict(options_tuple) if options_tuple else {}
-        search_type = f"{FastSearch.FASTSUBSTRUCTURE}/{query_type}"
-        url = self._build_url(Domain.COMPOUND, search_type, query,
-                             Operation.CIDS, output_format, **options)
-        response = self._make_request(url)
-        return self._parse_response(response, output_format)
-
     def substructure_search(self, query: str, query_type: str = "smiles",
                            output_format: str = OutputFormat.JSON, **options: Any) -> Any:
         """
@@ -1719,14 +1537,7 @@ class PubChemAPI:
             >>> api.substructure_search("2244", query_type="cid", MaxRecords=3)  # doctest: +SKIP
             {'IdentifierList': {'CID': [2244, 24666, 9905405]}}
         """
-        options_tuple = self._make_options_hashable(**options)
-        return self._cached_substructure_search(query, query_type, output_format, options_tuple)
-
-    @cached(service='pubchem')
-    def _cached_superstructure_search(self, query: str, query_type: str, output_format: str, options_tuple: tuple) -> Any:
-        """Cached implementation of superstructure search"""
-        options = dict(options_tuple) if options_tuple else {}
-        search_type = f"{FastSearch.FASTSUPERSTRUCTURE}/{query_type}"
+        search_type = f"{FastSearch.FASTSUBSTRUCTURE}/{query_type}"
         url = self._build_url(Domain.COMPOUND, search_type, query,
                              Operation.CIDS, output_format, **options)
         response = self._make_request(url)
@@ -1756,21 +1567,12 @@ class PubChemAPI:
             ...                           MaxRecords=5)            # doctest: +SKIP
             {'IdentifierList': {'CID': [176, 243, 702, 887, 996]}}
         """
-        options_tuple = self._make_options_hashable(**options)
-        return self._cached_superstructure_search(query, query_type, output_format, options_tuple)
-
-    @cached(service='pubchem')
-    def _cached_similarity_search(self, query: str, query_type: str, threshold: int, output_format: str, options_tuple: tuple) -> Any:
-        """Cached implementation of similarity search"""
-        options = dict(options_tuple) if options_tuple else {}
-        search_type = f"{FastSearch.FASTSIMILARITY_2D}/{query_type}"
+        search_type = f"{FastSearch.FASTSUPERSTRUCTURE}/{query_type}"
         url = self._build_url(Domain.COMPOUND, search_type, query,
-                             Operation.CIDS, output_format,
-                             Threshold=threshold, **options)
+                             Operation.CIDS, output_format, **options)
         response = self._make_request(url)
         return self._parse_response(response, output_format)
 
-    @cached(service='pubchem')
     def similarity_search(self, query: str, query_type: str = "smiles",
                          threshold: int = 90, output_format: str = OutputFormat.JSON,
                          **options: Any) -> Any:
@@ -1798,21 +1600,13 @@ class PubChemAPI:
             ...                       MaxRecords=3)                # doctest: +SKIP
             {'IdentifierList': {'CID': [2244, 5161, 68484]}}
         """
-        options_tuple = self._make_options_hashable(**options)
-        return self._cached_similarity_search(query, query_type, threshold, output_format, options_tuple)
-
-    @cached(service='pubchem')
-    def _cached_identity_search(self, query: str, query_type: str, identity_type: str, output_format: str, options_tuple: tuple) -> Any:
-        """Cached implementation of identity search"""
-        options = dict(options_tuple) if options_tuple else {}
-        search_type = f"{FastSearch.FASTIDENTITY}/{query_type}"
+        search_type = f"{FastSearch.FASTSIMILARITY_2D}/{query_type}"
         url = self._build_url(Domain.COMPOUND, search_type, query,
                              Operation.CIDS, output_format,
-                             identity_type=identity_type, **options)
+                             Threshold=threshold, **options)
         response = self._make_request(url)
         return self._parse_response(response, output_format)
 
-    @cached(service='pubchem')
     def identity_search(self, query: str, query_type: str = "smiles",
                        identity_type: str = "same_stereo_isotope",
                        output_format: str = OutputFormat.JSON, **options: Any) -> Any:
@@ -1840,11 +1634,14 @@ class PubChemAPI:
             >>> api.identity_search("CC(=O)OC1=CC=CC=C1C(=O)O")  # doctest: +SKIP
             {'IdentifierList': {'CID': [2244]}}
         """
-        options_tuple = self._make_options_hashable(**options)
-        return self._cached_identity_search(query, query_type, identity_type, output_format, options_tuple)
+        search_type = f"{FastSearch.FASTIDENTITY}/{query_type}"
+        url = self._build_url(Domain.COMPOUND, search_type, query,
+                             Operation.CIDS, output_format,
+                             identity_type=identity_type, **options)
+        response = self._make_request(url)
+        return self._parse_response(response, output_format)
 
     # Substance methods
-    @cached(service='pubchem')
     def get_substance_by_sid(self, sid: Union[int, str], output_format: str = OutputFormat.JSON) -> Any:
         """
         Get substance by SID
@@ -1881,7 +1678,6 @@ class PubChemAPI:
 
         return result
 
-    @cached(service='pubchem')
     def get_substances_by_name(self, name: str, output_format: str = OutputFormat.JSON) -> Any:
         """
         Get substances by name
@@ -1919,7 +1715,6 @@ class PubChemAPI:
 
         return result
 
-    @cached(service='pubchem')
     def get_sids_by_name(self, name: str, output_format: str = OutputFormat.JSON,
                         sourcename: Optional[str] = None) -> Any:
         """
@@ -1963,7 +1758,6 @@ class PubChemAPI:
         return parsed_response
 
     # Assay methods
-    @cached(service='pubchem')
     def get_assay_by_aid(self, aid: Union[int, str], output_format: str = OutputFormat.JSON) -> Any:
         """
         Get assay by AID
@@ -1992,7 +1786,6 @@ class PubChemAPI:
         response = self._make_request(url)
         return self._parse_response(response, output_format)
 
-    @cached(service='pubchem')
     def get_assay_summary(self, cids: Union[int, str, List[Union[int, str]]],
                          output_format: str = OutputFormat.JSON) -> Any:
         """
@@ -2022,7 +1815,6 @@ class PubChemAPI:
         return self._parse_response(response, output_format)
 
     # Convenience methods for common use cases
-    @cached(service='pubchem')
     def search_compound(self, query: str, search_type: str = "name") -> Dict[str, Any]:
         """
         Search for compound with automatic format detection
@@ -2248,7 +2040,6 @@ class PubChemAPI:
 
         return formatted
 
-    @cached(service='pubchem')
     def get_basic_compound_info(self, cid: Union[int, str],
                                 include_synonyms: bool = False) -> Dict[str, Any]:
         """
@@ -2286,7 +2077,6 @@ class PubChemAPI:
         # Use the new get_compound_properties method which already includes synonyms and metadata
         return self.get_compound_properties(cid, properties, include_synonyms=include_synonyms)
 
-    @cached(service='pubchem')
     def get_all_compound_info(self, cid: Union[int, str]) -> Dict[str, Any]:
         """
         Get all compound properties as listed in CompoundProperties

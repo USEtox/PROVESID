@@ -7,7 +7,7 @@ class label so results can be grouped/aggregated (e.g. per-class model metrics).
 It also shows:
   * name resolution (ChEBI id -> human-readable name),
   * ``to_labels`` producing the ``{inchikey: label}`` mapping,
-  * the on-disk cache (a second run is served from cache).
+  * the predictions stored on disk (a second run does not load the models).
 
 Install the backend first (Linux/CPU)::
 
@@ -20,7 +20,6 @@ Run::
 
 import pandas as pd
 
-from provesid.cache import get_cache_info
 from provesid.taxonomy import ChebifierClassifier, chebifier_available
 
 
@@ -74,10 +73,10 @@ def main() -> None:
     print("\nCounts per assigned class:")
     print(merged.groupby("chem_class")["name"].count().to_string())
 
-    # Cache visibility — the second classify() is served from disk.
-    info = get_cache_info(service="chebifier")
-    print(f"\nchebifier cache: {info.get('disk_entries')} entries, "
-          f"{info.get('total_size_mb', 0):.2f} MB")
+    # What the next run will read instead of running the models.
+    info = clf.cache.info()
+    print(f"\nStored predictions: {info['entries']} ({info['bytes'] / 1024:.1f} KiB) "
+          f"in {info['directory']}")
 
 
 if __name__ == "__main__":

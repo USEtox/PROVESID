@@ -24,7 +24,6 @@ class TestOPSIN:
         """Test OPSIN initialization"""
         # The Cambridge host answers every request with a 301 to this one.
         assert opsin.base_url == "https://www.ebi.ac.uk/opsin/ws/"
-        assert opsin.use_cache is True
     
     def test_failure_carries_opsins_explanation(self, opsin):
         """A name OPSIN cannot parse comes back with the reason, not a blank."""
@@ -54,7 +53,7 @@ class TestOPSIN:
             attempts.append(url)
             return _Busy()
 
-        fresh = OPSIN(use_cache=False)
+        fresh = OPSIN()
         fresh._http.backoff = 0.0
         monkeypatch.setattr(requests, "get", busy)
 
@@ -84,7 +83,7 @@ class TestOPSIN:
             attempts.append(url)
             return _Unparseable()
 
-        fresh = OPSIN(use_cache=False)
+        fresh = OPSIN()
         monkeypatch.setattr(requests, "get", unparseable)
 
         result = fresh.get_id('x')
@@ -501,24 +500,6 @@ class TestOPSINErrorHandling:
 if __name__ == "__main__":
     # Run tests if executed directly
     pytest.main([__file__, "-v"])
-
-
-@pytest.mark.unit
-class TestOPSINCacheKey:
-    """The cache key has to be stable across processes, and retirable."""
-
-    def test_the_key_is_stable_and_carries_the_schema_version(self):
-        """
-        Version 1 entries were written by code that cached failures and never
-        read OPSIN's explanation, so they must not be served.
-        """
-        assert OPSIN().__cache_key__() == OPSIN().__cache_key__()
-        assert OPSIN().__cache_key__()[-1] == OPSIN.CACHE_SCHEMA_VERSION
-        assert OPSIN.CACHE_SCHEMA_VERSION >= 2
-
-    def test_the_key_carries_no_memory_address(self):
-        """The defect the cache-key fix was written for, pinned here too."""
-        assert "0x" not in str(OPSIN().__cache_key__())
 
 
 @pytest.mark.unit

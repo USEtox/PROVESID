@@ -63,8 +63,8 @@ class _FakeResponse:
 
 @pytest.fixture
 def api():
-    """A client with caching off, so stubbed answers are never served from disk."""
-    return PubChemAPI(use_cache=False)
+    """A client whose requests each test stubs."""
+    return PubChemAPI()
 
 
 @pytest.fixture

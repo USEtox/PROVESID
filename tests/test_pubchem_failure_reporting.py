@@ -4,7 +4,7 @@ Tests that a failed PubChem fetch is reported, not disguised as "no data".
 Offline tests: the transport (``_make_request``) is stubbed, so nothing here
 touches the network. They guard the case that motivated the change — PUG-View
 answers ``PUGVIEW.ServerBusy`` (HTTP 503) often enough that a client which
-returns ``[]`` on failure will, sooner or later, cache "this compound has no
+returns ``[]`` on failure will, sooner or later, report "this compound has no
 melting point" for a compound that has one.
 """
 
@@ -25,8 +25,8 @@ from provesid.pubchemview import (
 
 @pytest.fixture
 def view():
-    """A PubChemView with caching disabled so stubs are not served from disk."""
-    return PubChemView(use_cache=False)
+    """A PubChemView whose requests each test stubs."""
+    return PubChemView()
 
 
 @pytest.mark.unit
@@ -75,8 +75,8 @@ def test_property_table_returns_empty_frame_on_real_absence(view, monkeypatch):
 
 
 @pytest.mark.unit
-def test_convenience_getter_does_not_cache_a_failure(view, monkeypatch):
-    """get_melting_point must raise rather than cache [] for a busy server."""
+def test_convenience_getter_does_not_hide_a_failure(view, monkeypatch):
+    """get_melting_point must raise rather than return [] for a busy server."""
     def busy(url):
         raise PubChemViewError("Request failed after 4 attempts: 503 ServerBusy")
 
@@ -91,8 +91,8 @@ def test_convenience_getter_does_not_cache_a_failure(view, monkeypatch):
 
 @pytest.fixture
 def api():
-    """A PubChemAPI with caching disabled so stubs are not served from disk."""
-    return PubChemAPI(use_cache=False)
+    """A PubChemAPI whose requests each test stubs."""
+    return PubChemAPI()
 
 
 @pytest.mark.unit
@@ -135,18 +135,6 @@ def test_partial_property_result_records_the_synonym_error(api, monkeypatch):
     result = api.get_compound_properties(2244, ["MolecularWeight"], include_synonyms=True)
     assert result["MolecularWeight"] == "180.16"
     assert result["synonyms_error"].startswith("HTTP error 429")
-
-
-@pytest.mark.unit
-def test_partial_property_result_is_not_cached(api, monkeypatch):
-    """The skip_if predicate keeps the incomplete result out of the cache."""
-    from provesid.pubchem import _synonyms_incomplete
-
-    complete = {"success": True, "CID": 2244, "synonyms": ["aspirin"]}
-    partial = {"success": True, "CID": 2244, "synonyms": [],
-               "synonyms_error": "HTTP error 429: Too Many Requests"}
-    assert _synonyms_incomplete(partial) is True
-    assert _synonyms_incomplete(complete) is False
 
 
 def _stub_response(payload):
@@ -221,7 +209,7 @@ def test_server_busy_is_retried_then_raises(monkeypatch):
     """503 ServerBusy is transient: retry, then report failure."""
     import requests
     attempts = []
-    view = PubChemView(use_cache=False, max_retries=2, backoff_factor=0.0)
+    view = PubChemView(max_retries=2, backoff_factor=0.0)
 
     def busy(url, timeout=None):
         attempts.append(url)
@@ -238,7 +226,7 @@ def test_throttling_is_retried(monkeypatch):
     """429 is transient and must be retried, not treated as absence."""
     import requests
     attempts = []
-    view = PubChemView(use_cache=False, max_retries=1, backoff_factor=0.0)
+    view = PubChemView(max_retries=1, backoff_factor=0.0)
 
     def throttled(url, timeout=None):
         attempts.append(url)
@@ -260,7 +248,7 @@ def test_pugview_transient_fault_behind_a_404_is_retried(monkeypatch):
     """A ServerBusy fault is transient whatever status carries it."""
     import requests
     attempts = []
-    view = PubChemView(use_cache=False, max_retries=2, backoff_factor=0.0)
+    view = PubChemView(max_retries=2, backoff_factor=0.0)
 
     def busy(url, timeout=None):
         attempts.append(url)
@@ -278,7 +266,7 @@ def test_pugview_notfound_fault_is_absence_and_is_not_retried(monkeypatch):
     """A NotFound fault is the real thing: absence, no retries."""
     import requests
     attempts = []
-    view = PubChemView(use_cache=False, max_retries=2, backoff_factor=0.0)
+    view = PubChemView(max_retries=2, backoff_factor=0.0)
 
     def absent(url, timeout=None):
         attempts.append(url)
@@ -322,18 +310,12 @@ def test_pugrest_notfound_fault_is_absence(api, monkeypatch):
 
 
 # --------------------------------------------------------------------------
-# Absence is never persisted
+# Absence is never remembered
 # --------------------------------------------------------------------------
 
 @pytest.mark.unit
-def test_absent_property_is_not_cached(tmp_path, monkeypatch):
+def test_absent_property_is_asked_again(monkeypatch):
     """An empty extraction must be retried next time, not remembered."""
-    import provesid.cache as cache_module
-    from provesid.cache import CacheManager
-
-    probe = CacheManager(cache_dir=str(tmp_path / "pv"), service_name="pubchemview")
-    monkeypatch.setitem(cache_module._service_caches, "pubchemview", probe)
-
     view = PubChemView()
     calls = []
 
@@ -356,20 +338,14 @@ def test_absent_property_is_not_cached(tmp_path, monkeypatch):
 
     assert view.extract_property_data(2244, "Melting Point") == []
     second = view.extract_property_data(2244, "Melting Point")
-    assert len(second) == 1, "the empty result was served from the cache"
+    assert len(second) == 1, "the empty result was remembered"
     assert second[0].value == "135 °C"
     assert len(calls) == 2
 
 
 @pytest.mark.unit
-def test_empty_synonym_list_is_not_cached(tmp_path, monkeypatch):
+def test_empty_synonym_list_is_asked_again(monkeypatch):
     """A compound reported as having no synonyms is re-checked next time."""
-    import provesid.cache as cache_module
-    from provesid.cache import CacheManager
-
-    probe = CacheManager(cache_dir=str(tmp_path / "pc"), service_name="pubchem")
-    monkeypatch.setitem(cache_module._service_caches, "pubchem", probe)
-
     api = PubChemAPI()
     calls = []
 
@@ -588,7 +564,7 @@ def test_a_throttle_seen_by_pug_rest_stops_pug_view_without_a_request(api, monke
     assert len(attempts) == 1
 
     with pytest.raises(PubChemViewError, match="asked for no requests until"):
-        PubChemView(use_cache=False)._make_request(
+        PubChemView()._make_request(
             "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/2244/JSON")
     assert len(attempts) == 1, "PUG-View asked a host PUG-REST had been told was held"
 

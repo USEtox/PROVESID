@@ -5,7 +5,8 @@ compound — melting and boiling points, vapour pressure, solubility, logP,
 density, viscosity and much else — each value with the reference it came from.
 [`PubChemView`](../api/pubchemview.md) fetches it and turns the prose it is
 written in back into numbers. This is an online service; see
-[Network behaviour](network.md) and [Caching](caching.md) for how it is asked.
+[Network behaviour](network.md) for how it is asked. Nothing is stored between
+calls, so save the tables you need again.
 
 ```python
 from provesid import PubChemView
@@ -131,8 +132,7 @@ table[["SourceName", "CID", "StringWithMarkup", "ValueSI", "UnitSI", "Temperatur
 `CID` is set only where the record is linked to exactly one compound: a record
 on a mixture or an isomer set (HSDB's XYLENE) is linked to several, listed in
 `CIDs`, and its value belongs to none of them alone. `Reference` is the
-depositor's own citation for the value, `SourceName` the depositor. Pages are
-cached; clear the cache to see depositions made since.
+depositor's own citation for the value, `SourceName` the depositor.
 
 ## Summaries and plain dicts
 

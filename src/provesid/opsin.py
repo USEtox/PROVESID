@@ -2,7 +2,7 @@
 OPSIN, which turns systematic chemical names into structures.
 
 Two ways in. [`OPSIN`][provesid.opsin.OPSIN] calls the hosted web service at
-EBI, one request per name, with pacing, retries and caching.
+EBI, one request per name, with pacing and retries.
 [`PYOPSIN`][provesid.opsin.PYOPSIN] runs the same parser locally through
 ``py2opsin``, which bundles OPSIN's jar and needs a Java runtime but no
 network, and parses a list in one JVM start.
@@ -22,9 +22,7 @@ Examples:
 import logging
 import re
 import time
-from typing import Any
 import requests
-from .cache import cached, clear_cache, get_cache_info
 from .http import (
     HTTPClient,
     NotFoundError,
@@ -124,57 +122,6 @@ def opsin_classify(response: requests.Response) -> Outcome:
     return default_classify(response)
 
 
-def _not_resolved(result: Any) -> bool:
-    """
-    Report whether an OPSIN lookup failed to produce a structure.
-
-    A name OPSIN could not parse today it cannot parse tomorrow either, so the
-    absence itself would be safe to cache --- but a timeout is reported the
-    same way, and that one must not become permanent. The two cannot be told
-    apart from the returned dict, so neither is stored; re-asking a name parser
-    is cheap.
-
-    Args:
-        result: The value returned by ``get_id``.
-
-    Returns:
-        True unless the result reports ``status`` as ``"SUCCESS"``.
-
-    Examples:
-        >>> _not_resolved({"status": "FAILURE", "message": "uninterpretable"})
-        True
-        >>> _not_resolved({"status": "SUCCESS", "smiles": "CCO"})
-        False
-    """
-    return not (isinstance(result, dict) and result.get("status") == "SUCCESS")
-
-
-def _any_not_resolved(results: Any) -> bool:
-    """
-    Report whether a batch of OPSIN lookups contains anything unresolved.
-
-    ``get_id_from_list`` is a loop over ``get_id``, which caches each name on
-    its own, so the aggregate adds nothing worth cementing a failure for: a
-    batch of a thousand names where one request timed out would otherwise
-    remember that timeout every time the same batch was asked for.
-
-    Args:
-        results: The list ``get_id_from_list`` returned.
-
-    Returns:
-        True when the list is empty or any entry is not a success.
-
-    Examples:
-        >>> _any_not_resolved([{"status": "SUCCESS"}, {"status": "FAILURE"}])
-        True
-        >>> _any_not_resolved([{"status": "SUCCESS"}])
-        False
-    """
-    if not results:
-        return True
-    return any(_not_resolved(result) for result in results)
-
-
 class OPSIN:
     """
     A Python interface to the OPSIN name-to-structure web service.
@@ -186,30 +133,24 @@ class OPSIN:
 
     Attributes:
         base_url: The OPSIN web service endpoint.
-        use_cache: Whether lookups are served from the cache.
 
     Examples:
         >>> OPSIN().base_url
         'https://www.ebi.ac.uk/opsin/ws/'
     """
 
-    def __init__(self, use_cache: bool = True):
+    def __init__(self):
         """
         Initialize the OPSIN web-service client.
 
-        Args:
-            use_cache: Whether to use the cache for lookups (default True).
-                When False, skips the cache lookup but still stores results.
-
         Examples:
-            >>> OPSIN(use_cache=False).use_cache
-            False
+            >>> OPSIN().base_url
+            'https://www.ebi.ac.uk/opsin/ws/'
         """
         # This module used to name the Cambridge host, opsin.ch.cam.ac.uk,
         # which answers every request with a 301 to here --- so asking here
         # directly saves a redirect per name. Verified live on 2026-09-19.
         self.base_url = "https://www.ebi.ac.uk/opsin/ws/"
-        self.use_cache = use_cache
         self.logger = logging.getLogger(__name__)
 
         # One shared transport. Before this the module had no pacing, no retry
@@ -225,67 +166,6 @@ class OPSIN:
             logger=self.logger,
         )
 
-    CACHE_SCHEMA_VERSION = 2
-    """Bumped whenever an entry written by an earlier version must not be
-    served. Version 2 is this change: the old code cached *failures*, so a
-    name that hit one momentary 503 is on disk as a permanent ``"FAILURE"``
-    for a name OPSIN parses perfectly well --- and every cached failure
-    carries an empty ``message``, because the old code never read the body
-    that explains it. Neither is fixable in place, so the old entries are
-    made unreachable instead.
-    """
-
-    def __cache_key__(self) -> tuple:
-        """
-        Identify this client for cache-key purposes.
-
-        Without this the key is the class name alone, which is stable across
-        processes --- what [`stable_key_part`][provesid.cache.stable_key_part]
-        is for --- but carries no way to retire an entry whose content is now
-        known to be wrong. The schema version is that way.
-
-        Returns:
-            Tuple of the class path, the configured base URL and
-            [`CACHE_SCHEMA_VERSION`][provesid.opsin.OPSIN.CACHE_SCHEMA_VERSION].
-
-        Examples:
-            >>> OPSIN().__cache_key__()
-            ('provesid.opsin.OPSIN', 'https://www.ebi.ac.uk/opsin/ws/', 2)
-        """
-        return ("provesid.opsin.OPSIN", self.base_url,
-                self.CACHE_SCHEMA_VERSION)
-
-    def clear_cache(self):
-        """
-        Delete every cached OPSIN answer, in memory and on disk.
-
-        The same as ``provesid.clear_cache(service='opsin')``.
-
-        Examples:
-            >>> opsin = OPSIN()
-            >>> opsin.clear_cache()
-            >>> opsin.get_cache_info()['file_count']
-            0
-        """
-        clear_cache(service='opsin')
-
-    def get_cache_info(self):
-        """
-        Size and location of the OPSIN cache.
-
-        Returns:
-            The statistics
-            [`provesid.cache.get_cache_info`][provesid.cache.get_cache_info]
-            reports for
-                ``service='opsin'``.
-
-        Examples:
-            >>> OPSIN().get_cache_info()['cache_directory'].endswith('opsin')
-            True
-        """
-        return get_cache_info(service='opsin')
-
-    @cached(service='opsin', skip_if=_not_resolved)
     def get_id(self, iupac_name: str, timeout=30):
         """
         Return the structure OPSIN parses out of an IUPAC name.
@@ -302,8 +182,7 @@ class OPSIN:
             own, ``"SUCCESS"`` or ``"FAILURE"``, and on a failure ``message``
             carries OPSIN's explanation of which part of the name it could not
             read. On a transport failure ``status`` is ``"FAILURE"`` and
-            ``message`` describes the failure; nothing is raised, and nothing
-            is cached. A blank name is a ``"FAILURE"`` without a request:
+            ``message`` describes the failure; nothing is raised. A blank name is a ``"FAILURE"`` without a request:
             sent, it would leave the URL ending in ``ws/.json``, and OPSIN
             would answer about the name "ws".
 
@@ -368,16 +247,16 @@ class OPSIN:
             "smiles": ""
         }
 
-    @cached(service='opsin', skip_if=_any_not_resolved)
     def get_id_from_list(self, iupac_names: list, timeout=30, pause_time=0.5):
         """
-        Parse a list of IUPAC names, one request each.
+        Parse a list of IUPAC names, one request per distinct name.
 
         Args:
-            iupac_names: The systematic names to parse.
+            iupac_names: The systematic names to parse. A repeated name is
+                asked once and answered in every place it appears.
             timeout: Per-request timeout in seconds.
-            pause_time: Seconds to sleep after each name, on top of the pacing
-                the transport already applies.
+            pause_time: Seconds to sleep after each request, on top of the
+                pacing the transport already applies.
 
         Returns:
             One dict per input name, in order, each in the shape
@@ -390,16 +269,17 @@ class OPSIN:
             >>> [(r["iupac_name"], r["status"]) for r in records]           # doctest: +SKIP
             [('ethanol', 'SUCCESS'), ('benzene', 'SUCCESS')]
         """
-        results = []
-        for iupac_name in iupac_names:
+        answers = {}
+        for iupac_name in dict.fromkeys(iupac_names):
             res = self.get_id(iupac_name, timeout)
             if res["status"] != "SUCCESS":
                 self.logger.warning(
                     f"Failed to get ID for {iupac_name}: {res['message']}"
                 )
-            results.append(res)
+            answers[iupac_name] = res
             time.sleep(pause_time)
-        return results
+        # A copy per row, so editing one row leaves its duplicates alone.
+        return [dict(answers[iupac_name]) for iupac_name in iupac_names]
 
 class PYOPSIN:
     """

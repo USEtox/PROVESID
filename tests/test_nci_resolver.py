@@ -501,47 +501,37 @@ class TestMolecularDataIsParsed:
 
     @pytest.fixture
     def resolver(self, monkeypatch):
-        resolver = NCIChemicalIdentifierResolver(pause_time=0, use_cache=False)
+        resolver = NCIChemicalIdentifierResolver(pause_time=0)
         monkeypatch.setattr(
             resolver, "_make_request",
             lambda url: self.ANSWERS.get(url.rsplit("/", 1)[1], "x"),
         )
         return resolver
 
-    @pytest.fixture
-    def ethanol(self):
-        """
-        Unique per run. use_cache=False still writes, so asking for "ethanol"
-        would store these made-up answers where a live test reads them.
-        """
-        import uuid
-        return f"ethanol-{uuid.uuid4().hex}"
-
     @pytest.mark.unit
-    def test_cas_is_a_list_in_cactus_order(self, resolver, ethanol):
-        data = resolver.get_molecular_data(ethanol)
+    def test_cas_is_a_list_in_cactus_order(self, resolver):
+        data = resolver.get_molecular_data("ethanol")
 
         assert data["cas"] == self.ANSWERS["cas"].split("\n")
         assert data["available_data"]["cas"] == data["cas"]
 
     @pytest.mark.unit
-    def test_stdinchikey_is_bare(self, resolver, ethanol):
-        data = resolver.get_molecular_data(ethanol)
+    def test_stdinchikey_is_bare(self, resolver):
+        data = resolver.get_molecular_data("ethanol")
 
         assert data["stdinchikey"] == "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
 
     @pytest.mark.unit
-    def test_resolve_stays_raw(self, resolver, ethanol):
+    def test_resolve_stays_raw(self, resolver):
         """Dev-principle 3: the raw call keeps CACTUS's format."""
-        assert resolver.resolve(ethanol, "stdinchikey", use_cache=False).startswith("InChIKey=")
+        assert resolver.resolve("ethanol", "stdinchikey").startswith("InChIKey=")
 
 
-class TestFailedRequestsAreNotCached:
+class TestFailedRequestsAreAskedAgain:
     """
-    get_molecular_data, resolve_multiple, batch_resolve and the other helpers
-    turn a failed request into None and were cached themselves, so one timeout
-    became that representation's answer for good. Only resolve is cached now,
-    and it raises on a failure.
+    get_molecular_data, resolve_multiple and batch_resolve turn a failed
+    request into None. The next call has to ask again, or one timeout becomes
+    that representation's answer for good.
     """
 
     @pytest.fixture
@@ -561,32 +551,21 @@ class TestFailedRequestsAreNotCached:
         monkeypatch.setattr(resolver, "_make_request", make_request)
         return resolver
 
-    @pytest.fixture
-    def identifier(self):
-        """Unique per run, so no earlier run's cache entry answers."""
-        import uuid
-        return f"not-a-real-chemical-{uuid.uuid4().hex}"
+    @pytest.mark.unit
+    def test_get_molecular_data(self, outage):
+        assert outage.get_molecular_data("ethanol")["formula"] is None
+        assert outage.get_molecular_data("ethanol")["formula"] == "C2H6O"
 
     @pytest.mark.unit
-    def test_get_molecular_data(self, outage, identifier):
-        assert outage.get_molecular_data(identifier)["formula"] is None
-        assert outage.get_molecular_data(identifier)["formula"] == "C2H6O"
+    def test_resolve_multiple(self, outage):
+        assert outage.resolve_multiple("ethanol", ["formula"]) == {"formula": None}
+        assert outage.resolve_multiple("ethanol", ["formula"]) == {"formula": "C2H6O"}
 
     @pytest.mark.unit
-    def test_resolve_multiple(self, outage, identifier):
-        assert outage.resolve_multiple(identifier, ["formula"]) == {"formula": None}
-        assert outage.resolve_multiple(identifier, ["formula"]) == {"formula": "C2H6O"}
+    def test_batch_resolve(self, outage):
+        assert outage.batch_resolve(["ethanol"], "formula") == {"ethanol": None}
+        assert outage.batch_resolve(["ethanol"], "formula") == {"ethanol": "C2H6O"}
 
-    @pytest.mark.unit
-    def test_batch_resolve(self, outage, identifier):
-        assert outage.batch_resolve([identifier], "formula") == {identifier: None}
-        assert outage.batch_resolve([identifier], "formula") == {identifier: "C2H6O"}
-
-    @pytest.mark.unit
-    def test_a_found_answer_is_still_cached(self, outage, identifier, monkeypatch):
-        outage.resolve(identifier, "smiles")
-        monkeypatch.setattr(outage, "_make_request", lambda url: pytest.fail("not cached"))
-        assert outage.resolve(identifier, "smiles") == "C2H6O"
 
 if __name__ == "__main__":
     # Run tests if executed directly

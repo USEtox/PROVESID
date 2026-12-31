@@ -1,7 +1,7 @@
 """
 Small helpers shared across PROVESID: CAS number checking, telling a
 standard InChIKey from a non-standard one, and the directories where datasets
-and cached responses live.
+and cached predictions live.
 
 Examples:
     >>> from provesid.utils import check_CASRN
@@ -178,31 +178,30 @@ def user_dataset_path(*parts: str, ensure_exists: bool = True) -> str:
 def user_cache_path(*parts: str, ensure_exists: bool = True) -> str:
     """Return the OS-specific persistent cache directory for PROVESID.
 
-    This is where [`provesid.cache`][provesid.cache] keeps API responses. It is
-    deliberately *not* the system temp directory: most Linux distributions
-    clear ``/tmp`` on boot, which silently threw away every cached response
-    between sessions even though the caching layer advertises itself as
-    persistent. The root comes from `platformdirs` and resolves to a per-user
-    cache directory shared across virtual environments on the same machine.
+    This is where
+    [`ChebifierClassifier`][provesid.taxonomy.ChebifierClassifier] keeps its
+    predictions, the only results PROVESID stores. It is deliberately *not*
+    the system temp directory, which most Linux distributions clear on boot.
+    The root comes from `platformdirs` and resolves to a per-user cache
+    directory shared across virtual environments on the same machine.
 
-    Cached responses are disposable --- unlike the datasets under
+    Its content is disposable --- unlike the datasets under
     [`user_dataset_path`][provesid.utils.user_dataset_path], everything here
-    can be re-fetched --- which is why the two live under different roots and
-    can be cleaned independently.
+    can be computed again --- which is why the two live under different roots
+    and can be cleaned independently.
 
     Power users can override the root directory by setting
     ``PROVESID_CACHE_DIR``.
 
     Args:
-        *parts: Optional subdirectories appended to the root directory, e.g.
-            the service name.
+        *parts: Optional subdirectories appended to the root directory.
         ensure_exists: When True (default), create the directory.
 
     Returns:
         Absolute path to the requested cache directory.
 
     Examples:
-        >>> user_cache_path("pubchem", ensure_exists=False).endswith("pubchem")
+        >>> user_cache_path("chebifier", ensure_exists=False).endswith("chebifier")
         True
     """
     override = os.environ.get("PROVESID_CACHE_DIR")

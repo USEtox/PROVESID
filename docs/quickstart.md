@@ -92,8 +92,8 @@ its database if it is missing. See
 
 ## 4. Online services
 
-The online clients share one transport that paces and retries requests, and
-cache their answers on disk.
+The online clients share one transport that paces and retries requests. They
+store nothing, so save the results you need again.
 
 ```{code-cell} ipython3
 from provesid import PubChemAPI, PubChemView, NCIChemicalIdentifierResolver

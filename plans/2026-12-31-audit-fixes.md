@@ -3,7 +3,7 @@
 **Date:** 2026-12-31
 **Author:** Ali A Eftekhari + Claude Code
 **Source:** `opus_audit.md` (revision 3)
-**Status:** In progress. Steps 0 and 1 done 2026-12-31; step 2 is next
+**Status:** In progress. Steps 0 to 2 done 2026-12-31; step 3 is next
 
 IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommendations are taken as decided.
 
@@ -18,7 +18,7 @@ IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommend
    - Then S-1 and S-4: query every source by InChIKey.
    - S-2 steps 1 and 2, and S-12: add `stereo_agreement` and the competing InChIKeys, and prefer the entry that matches the other sources.
    - Tests: round trip on 500 compounds per database, common solvents and amino acids, exact stereo forms.
-2. **Online cache removal**
+2. **Online cache removal** (done)
    - Remove it from the five online clients, and remove duplicates inside batches and `Search.search`.
    - Keep a small chebifier cache: configuration in the key, no stored failures, safe writes (T-2).
 3. **Property parser**

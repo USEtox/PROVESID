@@ -68,8 +68,10 @@ Examples:
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
+from collections import Counter
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
@@ -897,8 +899,10 @@ class Search:
                 queries are never retried: a formula names thousands of
                 PubChem compounds.  A query costs up to three PubChem
                 requests (up to ``top_k_per_source + 2`` for a name) and two
-                CACTUS requests, paced by the shared per-host limiter; results
-                are cached as those clients cache them.  Each fallback is
+                CACTUS requests, paced by the shared per-host limiter.  A
+                value repeated within one call is asked once; nothing is kept
+                between calls, so save a result that must be reproduced.
+                Each fallback is
                 logged at DEBUG, and a service that fails is logged at WARNING
                 and left out, as a failing database is.
             datasets: What to do about the offline datasets the sources read,
@@ -1492,6 +1496,9 @@ class Search:
     ) -> pd.DataFrame:
         """Resolve one or more chemical identifiers and return a DataFrame.
 
+        A value that occurs several times is looked up once per call, offline
+        and online, and answered in every row it occupies.
+
         Args:
             queries: Input identifiers in any of the following forms:
 
@@ -1530,9 +1537,10 @@ class Search:
             ``df.attrs["sources_unavailable"]`` record which offline sources
             backed the run (see [`sources_available`][provesid.search.Search]).
              With ``online_fallback=True``, ``df.attrs["online_fallbacks"]``
-            counts the queries no offline source answered, which were therefore
-            asked online, and ``df.attrs["online_resolved"]`` those of them the
-            online services answered.  Both are 0 when the fallback is off.
+            counts the distinct queries no offline source answered, which were
+            therefore asked online, and ``df.attrs["online_resolved"]`` those
+            of them the online services answered.  Both are 0 when the fallback
+            is off.
 
         Raises:
             ValueError: If a DataFrame/file input is given but ``column`` is
@@ -1583,12 +1591,27 @@ class Search:
         # index so DataFrame/file extra columns can be broadcast across hits.
         rows: List[Dict[str, Any]] = []
         origin_index: List[int] = []
+        # A value that occurs again is looked up once and its candidates kept
+        # until its last row; ``left`` counts the rows still to come.
+        left = Counter(query_list)
+        kept: Dict[str, Tuple[Any, ...]] = {}
         for q_idx, q in enumerate(iterator):
             reference = (
                 extra_df.iloc[q_idx].to_dict() if self.validate is not None else None
             )
-            hits = self._resolve_single(
-                q, effective_n_hits, effective_min_conf, effective_min_support,
+            left[q] -= 1
+            found = kept.pop(q, None) or self._look_up(q)
+            if left[q]:
+                # Ranking a pool fills its candidates in, so each row gets its own.
+                kept[q] = copy.deepcopy(found)
+            base_template, pool, opsin_anchor = found
+            hits = self._finalise_hits(
+                base_template,
+                pool,
+                effective_n_hits,
+                effective_min_conf,
+                opsin_anchor,
+                min_source_support=effective_min_support,
                 reference=reference,
             )
             for hit in hits:
@@ -1791,33 +1814,21 @@ class Search:
 
     # ── Single-query dispatcher ───────────────────────────────────────────────
 
-    def _resolve_single(
-        self,
-        query: str,
-        n_hits: Union[int, str],
-        min_confidence: float,
-        min_source_support: int = 0,
-        reference: Optional[Dict[str, Any]] = None,
-    ) -> List[Dict[str, Any]]:
-        """Dispatch one query to the appropriate resolver and return ranked hits.
+    def _look_up(self, query: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+        """Dispatch one query to its resolver and return what the sources hold.
 
-        Each resolver returns ``(base_template, pool, opsin_anchor)``; this
-        method clusters the pool, ranks the clusters, and truncates to
-        ``n_hits``.  An empty pool is where the online fallback happens, so
-        that no resolver has to know about it (see `_online_pool`).
+        Everything here depends on the query alone, not on the row it came
+        from, so [`search`][provesid.search.Search.search] calls it once per
+        distinct value; `_finalise_hits` then ranks the candidates for each
+        row.  An empty pool is where the online fallback happens, so that no
+        resolver has to know about it (see `_online_pool`).
 
         Args:
             query: A single identifier string.
-            n_hits: Number of ranked hits to return (positive int or ``"all"``).
-            min_confidence: Drop hits below this confidence before truncation.
-            min_source_support: Drop hits corroborated by fewer than this many
-                databases before truncation.
-            reference: The query's input row, for ``validate``.
 
         Returns:
-            List of result dicts matching
-            [`OUTPUT_COLUMNS`][provesid.search.OUTPUT_COLUMNS] (length 1 when
-            ``n_hits == 1``).
+            ``(base_template, pool, opsin_anchor)``, as `_finalise_hits`
+            takes them.
         """
         dispatch = {
             "cas": self._resolve_cas,
@@ -1831,15 +1842,7 @@ class Search:
         base_template, pool, opsin_anchor = dispatch[self.identifier_type](query)
         if not pool and self._ONLINE_KEYS:
             pool = self._online_pool(query, base_template["match_method"])
-        return self._finalise_hits(
-            base_template,
-            pool,
-            n_hits,
-            min_confidence,
-            opsin_anchor,
-            min_source_support=min_source_support,
-            reference=reference,
-        )
+        return base_template, pool, opsin_anchor
 
     # ── Empty result template ─────────────────────────────────────────────────
 

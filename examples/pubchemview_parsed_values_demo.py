@@ -7,7 +7,7 @@ shows the single parser behind ``provesid.parse_value`` turning those into
 numbers, and what that makes possible — comparing two compounds, averaging
 entries deposited in different units, filtering on a threshold.
 
-Run it against the live API; results are cached, so a second run is instant.
+It asks the live service, a few requests per run.
 """
 
 from provesid import PubChemView, parse_value

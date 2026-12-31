@@ -97,6 +97,51 @@ The online cache, from step 2 of the same plan.
 - `provesid.cache` holds one class, `ResultStore`, which keeps chebifier's
   predictions: `clf.cache.info()` and `clf.cache.clear()`.
 
+The property parser, from step 3 of the same plan. **Parse stored PubChem
+property data again**: density, vapour density, viscosity, vapour pressure,
+boiling, melting, flash and autoignition points most of all. Of the 108,088
+statements compared (16 headings), 3,594 give another number, 1,273 no longer
+give one (in the samples read, the old one was wrong), 86 give one for the
+first time, and 4,788 keep their number and change its unit or SI value.
+
+### Fixed
+
+- **Water's reference density was read as the compound's (P-1).**
+  `Relative density (water = 1): 0.79` was 1.0, and so was `(air = 1)` for
+  vapours. Nearly all are from the International Chemical Safety Cards.
+- **`mPa` was read as `MPa` (P-2)**, 10⁹ too high, in vapour pressures and in
+  viscosities written `mPa-s` or `mPa*s`. `mpa` and `MPA` are reported without
+  an SI value, since only the case tells which is meant.
+- **The year of a source was read as a temperature (P-11).** `None (EPA,
+  1998)` was a flash point of 1998 °C.
+- **The temperature after "at" (P-11).** `Boils at 100 °C` had no value.
+  `Decomposes at 261 °F` under "Boiling Point" is no boiling point, and is
+  reported in the new `process` fields.
+- **Labelled ranges lost their upper end and their unit (P-4).** `Melting
+  point: 275-280 °F` was 275 °C.
+- Numbers: `.802`, `= - 0.02`, `0,44`, `O.44`, `×`, `^` and superscript
+  exponents (P-3, P-7 to P-10). Units: `mg/100 mL`, `kg/cu m`, `lb/cu ft`,
+  `lb/gal`, `dynes/cm`, `135 C`, `135 degrees C` (P-6, P-12). HSDB's "For more
+  … data" pointers give nothing (P-5).
+- In a long statement the number after the name of the property is read, not
+  the first one, which could be a molecular weight, the strength of the
+  solution (`pH of a 1% solution`) or part of a name (`2-propanol`).
+- `operator` and `temperature_c` belong to the value, not to another number in
+  the string. `temperature_c` is always None under a boiling, melting, flash
+  or autoignition point, and `pressure_pa` under a pressure heading.
+- A unit of another quantity gets no SI value: `0.00782 mPa` under "Viscosity"
+  stays as written.
+
+### Added
+
+- `ParsedValue.process` (`'decomposition'` or `'sublimation'`),
+  `process_min_c` and `process_max_c`, for the temperature of a process other
+  than the heading's. The tables have `Process`, `ProcessMinC` and
+  `ProcessMaxC`.
+- `tests/data/pubchem_statements.csv`, 3,550 real statements with what the
+  parser reads from each, and `scripts/review_parser_corpus.py`, which lists
+  what a change to the parser does to them.
+
 Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 

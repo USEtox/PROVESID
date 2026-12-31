@@ -3,7 +3,7 @@
 **Date:** 2026-12-31
 **Author:** Ali A Eftekhari + Claude Code
 **Source:** `opus_audit.md` (revision 3)
-**Status:** In progress. Steps 0 to 2 done 2026-12-31; step 3 is next
+**Status:** In progress. Steps 0 to 3 done 2026-12-31; step 4 is next
 
 IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommendations are taken as decided.
 
@@ -21,7 +21,7 @@ IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommend
 2. **Online cache removal** (done)
    - Remove it from the five online clients, and remove duplicates inside batches and `Search.search`.
    - Keep a small chebifier cache: configuration in the key, no stored failures, safe writes (T-2).
-3. **Property parser**
+3. **Property parser** (done)
    - P-1, P-2 and P-11, then P-3 to P-12, checked against a stored sample of real PubChem statements.
    - A decomposition or sublimation temperature goes in a new `process` field, never in the boiling point.
 4. **Clients and databases**

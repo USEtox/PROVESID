@@ -953,6 +953,9 @@ class PubChemView:
                 "qualitative": parsed.qualitative,
                 "temperature_c": parsed.temperature_c,
                 "pressure_pa": parsed.pressure_pa,
+                "process": parsed.process,
+                "process_min_c": parsed.process_min_c,
+                "process_max_c": parsed.process_max_c,
             })
         return rows
 
@@ -961,7 +964,7 @@ class PubChemView:
         "CID", "Heading", "StringWithMarkup", "ExperimentalValue",
         "ValueMin", "ValueMax", "Unit", "ValueSI", "ValueMinSI", "ValueMaxSI",
         "UnitSI", "Operator", "Qualitative", "Temperature", "PressurePa",
-        "Conditions", "FullReference",
+        "Process", "ProcessMinC", "ProcessMaxC", "Conditions", "FullReference",
     ]
     """Columns of the frame
     [`get_property_table`][provesid.pubchemview.PubChemView.get_property_table]
@@ -999,6 +1002,10 @@ class PubChemView:
             - ``PressurePa`` — the pressure it was made at, in Pa, where the
                 string states one (a boiling point at 10 mm Hg is not the
                 normal boiling point).
+            - ``Process``, ``ProcessMinC``, ``ProcessMaxC`` — the temperature, in
+              °C, of a decomposition or sublimation that the entry gives under
+              the heading of another temperature. It is never in the value
+              columns.
             - ``FullReference`` — the resolved citation.
 
             The frame is empty, with these columns, when PubChem holds no such
@@ -1053,6 +1060,9 @@ class PubChemView:
                 "Qualitative": parsed.qualitative,
                 "Temperature": parsed.temperature_c,
                 "PressurePa": parsed.pressure_pa,
+                "Process": parsed.process,
+                "ProcessMinC": parsed.process_min_c,
+                "ProcessMaxC": parsed.process_max_c,
                 "Conditions": parsed.conditions,
                 "FullReference": full_reference,
             })
@@ -1068,7 +1078,7 @@ class PubChemView:
         "Description", "Reference", "StringWithMarkup", "ExperimentalValue",
         "ValueMin", "ValueMax", "Unit", "ValueSI", "ValueMinSI", "ValueMaxSI",
         "UnitSI", "Operator", "Qualitative", "Temperature", "PressurePa",
-        "Conditions", "URL",
+        "Process", "ProcessMinC", "ProcessMaxC", "Conditions", "URL",
     ]
     """Columns of the frame
     [`get_heading_annotations`][provesid.pubchemview.PubChemView.get_heading_annotations]
@@ -1258,6 +1268,9 @@ class PubChemView:
                     "Qualitative": parsed.qualitative,
                     "Temperature": parsed.temperature_c,
                     "PressurePa": parsed.pressure_pa,
+                    "Process": parsed.process,
+                    "ProcessMinC": parsed.process_min_c,
+                    "ProcessMaxC": parsed.process_max_c,
                     "Conditions": parsed.conditions,
                     "URL": record.get("URL"),
                 })

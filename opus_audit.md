@@ -343,6 +343,8 @@ Counts for P-1 to P-10 are from 56,445 statements PubChem publishes under six he
 | P-11 | **Critical** | `None (EPA, 1998)`, `Decomposes at 261 °F (NTP, 1992)` | 1998 °C, 1992 °C | 321 |
 | P-12 | Medium | `1268.6 kg/cu m`, `48.7 lb/cu ft` | unit cut to `kg/cu`, no SI value | 118 |
 
+**Done 2026-12-31:** P-1 to P-12, the safeguard and the errors listed below. Compared on 108,088 statements under 16 headings; 3,550 are kept as a test (`tests/test_parser_corpus.py`). All pages were read except for solubility (14 of 74), log P (8 of 43), dissociation constants (9 of 14) and decomposition (3 of 4). Changes were reviewed by eye in samples, so the share of statements still misread is not known. Known to remain: typing errors in the source, and statements that give several values, of which one is returned.
+
 - **P-1:** 909 of the 913 come from the International Chemical Safety Cards. The result looks like a normal density, so it passes any range check. (80 further statements where the value really is 1 are not counted.) Remove `(water = 1)` and `(air = 1)` before looking for the value.
 - **P-2:** `mPa.s` works, but `mPa-s` and `mPa*s` do not. `_pressure_to_pa` in the same file already keeps the case of `mPa`; `_clean_unit` does not. Vapour pressures come out 10⁹ too high.
 - **P-4** also reads `Melting point: 275-280 °F` as 275 °C, because the unit is lost with the upper bound. Let the labelled pattern in `_parse_numbers` (its pattern 3) accept a range; this covers both [Neon, cause confirmed by reading]. In 16,209 melting, boiling and flash point statements read for this revision, 408 labelled ranges lose their upper bound; the 159 in the table is from a smaller selection.

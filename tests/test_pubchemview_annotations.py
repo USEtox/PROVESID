@@ -79,6 +79,16 @@ def test_values_are_parsed_with_their_pressure(view):
 
 
 @pytest.mark.unit
+def test_decomposition_temperature_has_its_own_columns():
+    page = {"Annotations": {"Annotation": [_record(1, [241], ["Decomposes at 261 °F (NTP, 1992)"])]}}
+    row = PubChemView.annotations_to_table([page]).iloc[0]
+
+    assert row["Process"] == "decomposition"
+    assert row["ProcessMinC"] == row["ProcessMaxC"] == pytest.approx(127.2222)
+    assert row[["ExperimentalValue", "ValueSI", "Temperature"]].isna().all()
+
+
+@pytest.mark.unit
 def test_an_empty_string_is_not_a_row(view):
     table = view.get_heading_annotations("Boiling Point")
 

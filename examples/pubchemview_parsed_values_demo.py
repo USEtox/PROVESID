@@ -31,6 +31,9 @@ samples = [
     ("greater than or equal to 100 mg/mL", "Solubility"),
     ("Vapor pressure, kPa at 20°C: 24", "Vapor Pressure"),
     ("2.47 cP at 20 °C", "Viscosity"),
+    ("0.013 mPa at 25 °C", "Vapor Pressure"),
+    ("Relative density (water = 1): 0.79", "Density"),
+    ("Decomposes at 261 °F (NTP, 1992)", "Boiling Point"),
     ("Insoluble in water", "Solubility"),
     ("1.19", "LogP"),
 ]
@@ -45,10 +48,13 @@ for text, heading in samples:
         number = v.qualitative or "—"
     si = "" if v.value_si is None else f"  = {v.value_si:.6g} {v.unit_si}"
     at = "" if v.temperature_c is None else f"  (at {v.temperature_c:g} °C)"
+    if v.process:
+        at += f"  ({v.process} from {v.process_min_c:.1f} °C, not a {heading.lower()})"
     print(f"  {text!r:38} -> {number} {v.unit or ''}{si}{at}")
 print()
-print("  Note the last three: a bound is not a measurement, 'insoluble' is a")
-print("  result rather than a missing value, and a logP is dimensionless.")
+print("  A bound is not a measurement, 'insoluble' is a result rather than a")
+print("  missing value, a logP is dimensionless, and a decomposition temperature")
+print("  is not a boiling point.")
 print()
 
 # ---------------------------------------------------------------------------

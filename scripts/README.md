@@ -118,3 +118,12 @@ db.get_by_cas_batch(["50-78-2", "50-00-0"])
 db.provenance()["release"]           # which PubChem snapshot answered
 db.xrefs(2244)                       # DSSTox, ChEBI, ChEMBL, EC and UNII links
 ```
+
+## Property parser
+
+### review_parser_corpus.py
+
+Lists the statements in `tests/data/pubchem_statements.csv` that `parse_value`
+now reads differently. Run it after a change to
+`src/provesid/pubchemview_parse.py`, read the list, and accept it with
+`--update`. `tests/test_parser_corpus.py` fails until then.

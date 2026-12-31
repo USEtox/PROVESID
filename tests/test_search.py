@@ -43,7 +43,7 @@ class _ChebiStub:
     def search_by_synonym(self, name, exact=True):
         return self._rows
 
-    def search_by_inchikey(self, inchikey):
+    def search_by_inchikey(self, inchikey, charged_atoms=0):
         return self._row
 
     def search_by_inchi(self, inchi):

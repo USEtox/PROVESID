@@ -199,7 +199,7 @@ class TestCollect:
         class ChEMBL:
             asked = []
 
-            def search_by_inchikey(self, inchikey):
+            def search_by_inchikey(self, inchikey, charged_atoms=0):
                 self.asked.append(inchikey)
                 return {
                     "molregno": 1, "chembl_id": "CHEMBL25", "pref_name": "ASPIRIN",

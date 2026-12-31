@@ -7,7 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
+Structure lookup, from step 1 of `plans/2026-12-31-audit-fixes.md`; the IDs
+refer to `opus_audit.md`.
+
+### Fixed
+
+- **Ethanol by InChIKey was poly(vinyl alcohol) (D-1).** ChEBI gives a polymer
+  the InChIKey of its repeating unit, and the index kept one entry per key,
+  the last in the file. For 66 keys a polymer hid the molecule, common
+  solvents among them, and for 455 the zwitterion entry hid the neutral one
+  and its CAS number. The index now lists every entry per InChIKey and InChI:
+  molecules before polymers (recognised from the molfile), then fewest
+  charged atoms, star rating, and a CAS number. When ChEBI has only the
+  polymer and another source has the molecule, `Search` leaves ChEBI's entry
+  out unless they share a CAS number or preferred name. **Tables built from
+  InChIKeys or SMILES and joined on the returned CAS number should be
+  rebuilt.** Existing index files are rebuilt once, in about a minute.
+- **`Search("smiles")` compared text (S-1).** Only a SMILES written as the
+  database writes it was found. Every source is now asked for the InChIKey. Of
+  500 random CompTox compounds written as RDKit writes them, 498 return their
+  DTXSID (93 before) and 1 has no support (266 before). `Search("inchi")`
+  reaches ChEMBL by InChIKey too.
+- **A source that states no InChIKey formed its own cluster (S-4)**, splitting
+  the support for one compound. The key is computed from its structure.
+- **For a CAS number with several ChEBI entries, the first was used (S-2).**
+  The one the other sources give is used now: `90-64-2` is racemic mandelic
+  acid, not the (S) form, and `501-36-0` is *trans*-resveratrol.
+- **A structure that contradicts its own InChIKey passed as consistent
+  (S-12).** `identity_consistent` compares stereochemistry and isotopes when
+  the stated key has any, and a structure query prefers the source whose
+  structure is the one asked for.
+
+### Added
+
+- `stereo_agreement` (`agree`, `incomplete`, `contradictory`) and
+  `stereo_alternatives` in the output of `Search`: whether the sources behind a
+  row give the same stereochemistry, and which other forms they give.
+- `ChebiSDF.get_ids_by_inchikey`, `get_ids_by_inchi` and `is_polymer`, and
+  `charged_atoms=` on `search_by_inchikey` and `search_by_inchi`.
+
+### Changed
+
+- The `ChebiSDF.index` entries `inchikey_to_id` and `inchi_to_id` are
+  `inchikey_to_ids` and `inchi_to_ids`, and hold lists.
+
+Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 
 ### Fixed

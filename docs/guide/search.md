@@ -132,11 +132,13 @@ sent. How the requests are paced and retried is described in
 | `consensus_source` | the source the consensus chose |
 | `source_match_scores` | per-source agreement scores |
 | `hit_rank` | rank among the hits for this query (0 = best) |
-| `n_source_support` | independent databases carrying this structure |
+| `n_source_support` | independent databases carrying this structure, stereochemistry aside; see `stereo_agreement` |
 | `opsin_smiles` | OPSIN's parse of a name query (`use_opsin=True`) |
 | `structure_status` | `valid`, `repaired:molfile` / `repaired:inchi` / `repaired:nh_repair`, `invalid` or `none`; see [Structure quality](#structure-quality) |
 | `identity_consistent` | whether the InChIKey and formula the sources state belong to the structure |
 | `source_inchikey`, `source_formula` | the InChIKey and formula as the sources state them |
+| `stereo_agreement` | whether those databases give the same stereochemistry: `agree`, `incomplete`, `contradictory`, or None with fewer than two to compare; see [Stereochemistry](#stereochemistry) |
+| `stereo_alternatives` | the other forms, as InChIKey → sources, when they do not agree |
 | `n_clusters` | how many distinct compounds the sources returned for the query |
 | `conflict` | an independent source's best answer is a different compound; see [Conflicts](#conflicts) |
 | `runner_up_inchikey`, `runner_up_sources`, `runner_up_confidence` | the compound this row competed with |
@@ -172,7 +174,12 @@ structure, `InChIKey`, `InChI`, `molecular_formula` and `molecular_mass` are
 computed from it, so they always describe the `SMILES` of the row. What the
 sources stated is kept in `source_inchikey` and `source_formula`, and
 `identity_consistent` is False — and a WARNING logged — when they do not match
-the structure in skeleton, charge or element counts (stereo is not compared).
+the structure in skeleton, charge, stereochemistry, isotopes or element counts.
+A stated key without stereochemistry is not held against a structure that has
+some. About 0.8% of CompTox's records have a SMILES that is not the compound
+their InChIKey names, mostly because its stereochemistry is different or
+missing; an InChIKey query takes its structure from another source when one
+has the right one.
 
 **No structure at all.** CompTox lists some substances (eprinomectin,
 gentamicin, neomycin) as mixtures with a DTXSID and no structure. Such a record
@@ -180,6 +187,53 @@ joins the structured cluster of the same substance when exactly one shares its
 DTXSID, name or CAS number, adding its DTXSID and its support. A row that ends
 up with no structure (`structure_status` `none` or `invalid`) has its
 confidence multiplied by 0.8, so a structured answer wins a tie.
+
+## Structure queries
+
+A SMILES, InChI or InChIKey query asks every source for the InChIKey, so it
+does not matter how the SMILES is written, and the result is the exact form
+asked for: (*S*)-mandelic acid gives `17199-29-0`, the flat SMILES the
+racemate's `90-64-2`. A SMILES that has no InChIKey, because RDKit cannot read
+it or because it has an attachment point, is compared as text.
+
+One InChIKey can stand for more than one ChEBI entry, and two rules choose:
+
+- **Zwitterions.** The standard InChI does not tell a zwitterion from the
+  neutral molecule. The neutral entry is used, which is where ChEBI puts the
+  CAS number, unless the SMILES of the query is itself charged.
+- **Polymers.** ChEBI gives a polymer the InChIKey of its repeating unit:
+  poly(vinyl alcohol) has ethanol's. The molecule is used. When ChEBI has only
+  the polymer and another source has the molecule, ChEBI's entry is left out,
+  and counts as not found in `source_details`, unless the two share a CAS
+  number or a preferred name.
+
+[`ChebiSDF.get_ids_by_inchikey`][provesid.chebi_sdf.ChebiSDF.get_ids_by_inchikey]
+lists every entry with a key.
+
+## Stereochemistry
+
+The databases behind one row agree on the connectivity. They need not agree on
+the stereochemistry: for 9.7% of ChEBI-registered CAS numbers they do not.
+`stereo_agreement` says so:
+
+| Value | Meaning |
+|---|---|
+| `agree` | the same stereochemistry and isotopes everywhere |
+| `incomplete` | the forms differ, but one only leaves out what the other states |
+| `contradictory` | two sources state different things, such as opposite enantiomers |
+
+```python
+df = Search("cas").search(["17199-29-0", "90-64-2"])
+df[["name", "InChIKey", "stereo_agreement", "stereo_alternatives"]]
+```
+
+The row holds one form, and `stereo_alternatives` the others with their
+sources. Check it before using a structure for anything that depends on
+stereochemistry. It does not change the confidence or set `conflict`.
+
+When ChEBI lists a CAS number under several entries, the one the other sources
+give is used: the racemate for `90-64-2`, *trans*-resveratrol for `501-36-0`.
+An entry is not given up for one that only lacks the geometry of a double bond.
 
 ## Conflicts
 

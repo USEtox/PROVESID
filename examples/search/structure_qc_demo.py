@@ -11,7 +11,9 @@ These columns say whether it should:
    belong to that structure;
 3. ``conflict``: whether an independent database names a different compound
    for the same query, and which (``runner_up_*``);
-4. ``validated_by``: which checks against your own reference values a hit
+4. ``stereo_agreement``: whether the databases behind a row give the same
+   stereochemistry, and which other forms they give (``stereo_alternatives``);
+5. ``validated_by``: which checks against your own reference values a hit
    passed, with ``validate=``.
 
 The CAS numbers are from a structure audit of 630 pharmaceuticals, where each
@@ -64,6 +66,18 @@ print(
 with Search("cas", preset="strict", show_progress=False) as strict:
     refused = strict.search(["118443-89-3", "27314-97-2"])
 print(refused[["query", "name", "conflict", "n_clusters"]].to_string(index=False))
+
+# ── Stereochemistry ───────────────────────────────────────────────────────────
+print("\nStereochemistry the databases do not agree on:\n")
+with Search("cas", show_progress=False) as search:
+    stereo = search.search(["90-64-2", "17199-29-0", "507-70-0"])
+print(stereo[["query", "name", "InChIKey", "stereo_agreement",
+              "stereo_alternatives"]].to_string(index=False))
+print(
+    "\n'incomplete' means one database only leaves out what another states,\n"
+    "'contradictory' that two state different things.  The row holds one form;\n"
+    "stereo_alternatives lists the others.\n"
+)
 
 # ── 3. A DTXSID query is checked the same way ─────────────────────────────────
 print("\nAtrazine, tirapazamine and cefquinome sulfate asked by DTXSID:\n")

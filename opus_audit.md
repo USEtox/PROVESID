@@ -3,7 +3,7 @@
 **Date:** 2026-12-31
 **Target:** `provesid` v0.9.0 (`HEAD` commit `c5c2f7b`)
 **Revision:** 3, final. It takes in Neon's review of revision 2 (`neon_answers.md`). What changed is listed under "Changes in this revision".
-**Status:** this is the working list and replaces `neon_audit.md`. No package code has been changed.
+**Status:** this is the working list and replaces `neon_audit.md`. Findings fixed since then carry a "Done" line.
 
 **How it was checked.** The main claims of both reviewers were re-run against the installed databases (`~/.local/share/provesid`), the live services and about 95,000 real PubChem property statements. Each finding carries one label:
 
@@ -134,6 +134,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 
 - The miss is visible as `n_source_support=0`, but nothing says that the format was the cause. A SMILES copied from PubChem finds PubChem and still misses CompTox.
 - **Fix:** query every source by InChIKey, with the standard/non-standard variants. Keep text matching for SMILES that give no InChIKey. This also avoids scanning PubChem's unindexed `smiles` column. **Fix D-1 first.**
+- **Done 2026-12-31.** On 500 new random CompTox compounds written as RDKit writes them, 1 has no support (266 before) and 498 return their own DTXSID (93 before). `Search("inchi")` asks ChEMBL by InChIKey too, which closes S-10 item 1.
 - **Limit of the fix:** a standard InChIKey treats many tautomers as one compound. Keep the user's own SMILES in the result, as now.
 
 ### S-2 [CRITICAL] Stereochemistry disagreements are hidden [run]
@@ -155,6 +156,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - **Neon's fix** (consensus source first) would flatten double bonds that are known, as in Acid Orange 7 (`633-96-5`). Always taking the most detailed form would invent an enantiomer for racemates. Neither is safe as a blanket rule. Some cases cannot be settled from a CAS number at all: for `119738-06-6`, registries disagree on whether it means quizalofop-tefuryl or its single enantiomer, quizalofop-P-tefuryl.
 - **Fix, step 1 (safe now):** add `stereo_agreement` with the values `agree`, `incomplete` (one form only adds detail to the other) and `contradictory`, and list the competing InChIKeys.
 - **Fix, step 2:** when a source has several entries for the CAS number, use the one that matches the other sources. This settles 10 of the 133 cases, including both examples above.
+- **Steps 1 and 2 done 2026-12-31**, as `stereo_agreement` and `stereo_alternatives`. One addition to step 2, following decision 2: ChEBI's first entry is kept when the better supported one only lacks the geometry of a double bond, as for methazolamide (`554-57-4`).
 - **Fix, step 3 (needs a decision):** choose between the remaining forms by the rule in Part VI, question 2.
 - **Applies to CAS number, name and other registry queries only.** When the user gives an InChIKey or SMILES, that exact form must be returned. This already works for the ten compounds tried, including both mandelic acids and *trans*-resveratrol; add it as a test so that step 3 does not break it.
 
@@ -195,7 +197,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 ### S-4 [HIGH] A candidate without an InChIKey forms its own cluster [run]
 - **Location:** `search.py:3625-3645`, `tools.py` (`make_candidate`)
 - `CCO` with a key and `OCC` without one land in two clusters, so support is split.
-- **Fix:** compute the InChIKey in `make_candidate` when it is missing.
+- **Fix:** compute the InChIKey in `make_candidate` when it is missing. **Done 2026-12-31.**
 
 ### S-5 [HIGH] Ion and bracketed formulas are misread [run]
 - **Location:** `tools.py:1525-1584`
@@ -217,7 +219,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 | Different skeleton | 42 |
 
 - `Search` derives the InChIKey from the SMILES, so a query for one InChIKey can return another. This happened for 15 of 5,250 InChIKey queries. `identity_consistent` was `True` in the examples inspected.
-- **Fix:** let `identity_consistent` compare stereochemistry, and prefer a source whose structure matches the queried key.
+- **Fix:** let `identity_consistent` compare stereochemistry, and prefer a source whose structure matches the queried key. **Done 2026-12-31.** When no source has the right structure, the row still returns the other one, with `identity_consistent = False` and a warning.
 
 ### S-9 [MEDIUM] Empty cells and batch helpers
 - `None` and `NaN` in a list are searched as the words "None" and "nan". In a DataFrame, `NaN` reaches the clients as a float and logs errors [run].
@@ -276,6 +278,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
   3. Rank non-polymers first, then the entry with the fewest charged atoms (unless the query itself is charged), then the star rating. With this order, 31 keys instead of 363 lose their CAS number.
   4. When only a polymer entry exists, mark it, and do not take the name or CAS number from it if another source holds the key. Compare names or CAS numbers first, so that these salts keep their ChEBI entry.
   5. Raise `INDEX_FORMAT_VERSION`, so that existing index files are rebuilt.
+- **Done 2026-12-31.** None of the 66 keys returns a polymer now, and 1 of the 1,021 keys with several non-polymer entries still returns a zwitterion's name. Two additions: a CAS number is the last tie-break, so that `chlorine(.)` with `22537-15-1` comes before `chlorine atom` without one; and a polymer that is left out does not count as support either. Names are compared by preferred name only, because PubChem lists "PEG-MEM" as a synonym of the monomer.
 - **More generally:** never fill the name or CAS number from an entry whose class differs from the chosen structure.
 
 ### Z-1 [HIGH] ZeroPM batch probabilities lose data [run]

@@ -89,19 +89,22 @@ from .sources import LOOKUPS, ONLINE_SOURCE_KEYS, SOURCE_DISPLAY, SOURCE_KEYS, Q
 from .sqlite_client import DatabaseClosedError
 from .zeropm import ZeroPM
 from .tools import (
+    STEREO_AGREEMENTS,
+    adds_only_double_bonds,
     apply_candidate_to_result,
     candidate_compatible_with_consensus,
     candidate_from_chembl_row,
     candidate_from_pubchem_row,
     compute_consensus,
+    exact_form,
     formula_element_counts,
     identity_consistent,
-    inchikey_from_smiles,
     is_missing,
     is_parsable_smiles,
     make_candidate,
     pick_casrn,
     pick_first,
+    stereo_agreement,
     structure_formula,
     text_similarity,
 )
@@ -186,6 +189,15 @@ _EXACT_METHODS = frozenset(
     ["exact_inchikey", "exact_smiles", "inchi", "exact_cas", "dtxsid", "opsin", "exact_name"]
 )
 
+# Match methods that find a record by its structure, not by a name or number.
+_STRUCTURE_METHODS = frozenset(
+    ["exact_inchikey", "inchikey_skeleton", "exact_smiles", "inchi", "opsin"]
+)
+
+# The most entries one source is asked for by CAS number.  ChEBI, the only one
+# to list several, has at most three.
+_MAX_CAS_ENTRIES = 10
+
 ON_CONFLICT_POLICIES = frozenset(["pick", "refuse"])
 """What [`Search`][provesid.search.Search] does when independent sources
 return different compounds for one query: ``"pick"`` the best-supported one
@@ -222,6 +234,8 @@ OUTPUT_COLUMNS: List[str] = [
     "identity_consistent",
     "source_inchikey",
     "source_formula",
+    "stereo_agreement",
+    "stereo_alternatives",
     "n_clusters",
     "conflict",
     "runner_up_inchikey",
@@ -233,7 +247,7 @@ OUTPUT_COLUMNS: List[str] = [
 ``return_alternatives=True`` adds an ``alternatives`` column after them. A
 column no candidate filled is still there, holding None.
 
-The last four are quality control, and say whether the structure in a row can
+The last columns are quality control, and say whether the structure in a row can
 be used as it is:
 
 ``structure_status``
@@ -252,6 +266,18 @@ be used as it is:
     structure, ``InChIKey``, ``InChI``, ``molecular_formula`` and
     ``molecular_mass`` are computed from it, so they always describe the
     ``SMILES`` of the row; these two keep what the sources said.
+    A source that states no InChIKey is given the one of its structure.
+``stereo_agreement``
+    Whether the independent sources behind the row give the same
+    stereochemistry: ``agree``, ``incomplete`` (they differ, but one only
+    leaves out what the other states), ``contradictory``, or None with fewer
+    than two sources to compare.  The sources behind one row agree on the
+    connectivity by construction, and ``n_source_support`` counts just that.
+    See [`STEREO_AGREEMENTS`][provesid.tools.STEREO_AGREEMENTS].
+``stereo_alternatives``
+    When they do not agree, the other forms and who gives them: a dict of
+    InChIKey to source names, without the row's own InChIKey.  None
+    otherwise.
 ``n_clusters``
     How many distinct compounds the sources returned for the query.
 ``conflict``
@@ -1859,6 +1885,8 @@ class Search:
             "identity_consistent": None,
             "source_inchikey": None,
             "source_formula": None,
+            "stereo_agreement": None,
+            "stereo_alternatives": None,
             "n_clusters": 0,
             "conflict": False,
             "runner_up_inchikey": None,
@@ -1904,6 +1932,7 @@ class Search:
         label: Optional[str] = None,
         k: int = 1,
         sources: Optional[List[str]] = None,
+        charged_atoms: int = 0,
     ) -> Hits:
         """Ask every available source one question from the lookup table.
 
@@ -1922,6 +1951,8 @@ class Search:
             k: Candidates to take from each source.
             sources: Restrict the question to these source keys.  Defaults
                 to every queried source.
+            charged_atoms: Charged atoms in the query structure (see
+                [`Query`][provesid.sources.Query]).
 
         Returns:
             Source key -> that source's candidates, best first.  Sources that
@@ -1929,7 +1960,10 @@ class Search:
             were not asked, or failed, are absent.
         """
         lookups = LOOKUPS[kind]
-        query = Query(value, label=label, k=k, fuzzy_cutoff=self.fuzzy_score_cutoff)
+        query = Query(
+            value, label=label, k=k, fuzzy_cutoff=self.fuzzy_score_cutoff,
+            charged_atoms=charged_atoms,
+        )
         hits: Hits = {}
         for key in self._SOURCE_KEYS if sources is None else sources:
             client, lookup = self._clients.get(key), lookups.get(key)
@@ -2105,6 +2139,10 @@ class Search:
         `_cross_references`); what it finds is an echo of their answer, not
         a vote.
 
+        ChEBI lists some numbers under several entries, often a racemate and
+        an enantiomer.  The one the other sources give is used (see
+        `_best_supported_entries`).
+
         The template leaves ``CASRN`` empty, so a hit reports the compound's
         current number, as a name or structure search does, and not
         necessarily the one queried: atrazine found by the retired
@@ -2120,7 +2158,7 @@ class Search:
         result = self._empty_result(cas, "CASRN")
         result["match_method"] = "exact_cas"
 
-        hits = self._collect("cas", cas)
+        hits = _best_supported_entries(self._collect("cas", cas, k=_MAX_CAS_ENTRIES))
         hits.update(self._cross_references(hits, ["chembl"]))
 
         return result, self._pool(hits, "exact_cas"), None
@@ -2270,9 +2308,13 @@ class Search:
     def _resolve_smiles(self, smiles: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Resolve a SMILES string into a unified identifier record.
 
-        Canonicalises the input, derives an InChIKey, and queries sources by
-        SMILES (retrying CompTox and PubChemID with the canonical form) and
-        ChEBI by the InChIKey.  Falls back to Tanimoto similarity search when
+        Every source is asked for the InChIKey of the structure, so it does
+        not matter how the SMILES is written: CompTox, PubChem and RDKit
+        write benzene three ways, and comparing the text found 23% of random
+        CompTox compounds written as RDKit writes them.  The text is compared
+        only for a SMILES that has no InChIKey: one RDKit cannot read, or one
+        with an attachment point.  The SMILES of the query is kept in the
+        result.  Falls back to Tanimoto similarity search when
         ``self.similarity_threshold > 0`` and no exact match is found.
 
         Args:
@@ -2286,15 +2328,18 @@ class Search:
         result["SMILES"] = smiles
 
         norm = normalize_structure(smiles)
-        canonical = norm["canonical_smiles"] or smiles
-        inchikey = norm["inchikey"] or inchikey_from_smiles(smiles)
+        inchikey = norm["inchikey"]
 
-        hits = self._collect("smiles", smiles)
-        if canonical != smiles:
-            retry = [key for key in ("comptox", "pubchem") if hits.get(key) == []]
-            hits.update(self._collect("smiles", canonical, sources=retry))
         if not is_missing(inchikey):
-            hits.update(self._collect("inchikey", str(inchikey), sources=["chebi"]))
+            result["_query_inchikey"] = inchikey
+            charged_atoms = sum(1 for atom in norm["mol"].GetAtoms() if atom.GetFormalCharge())
+            hits = self._collect("inchikey", str(inchikey), charged_atoms=charged_atoms)
+        else:
+            canonical = norm["canonical_smiles"] or smiles
+            hits = self._collect("smiles", smiles)
+            if canonical != smiles:
+                retry = [key for key in ("comptox", "pubchem") if hits.get(key) == []]
+                hits.update(self._collect("smiles", canonical, sources=retry))
 
         # Tanimoto similarity fallback
         if not _any_candidate(hits) and self.similarity_threshold > 0:
@@ -2311,8 +2356,7 @@ class Search:
         """Resolve an InChI string into a unified identifier record.
 
         Queries the sources that store InChI directly (ChEBI, PubChemID and,
-        when enabled, ZeroPM), then CompTox by the InChIKey and ChEMBL by the
-        SMILES that RDKit derives from the InChI.
+        when enabled, ZeroPM), then CompTox and ChEMBL by its InChIKey.
 
         Args:
             inchi: InChI string (must start with ``"InChI="``).
@@ -2339,14 +2383,13 @@ class Search:
         # Pre-populate InChIKey so _finalise_result can use it even without a source match
         if not is_missing(inchikey):
             result["InChIKey"] = inchikey
+            result["_query_inchikey"] = inchikey
         if not is_missing(smiles):
             result["SMILES"] = smiles
 
         hits = self._collect("inchi", inchi)
         if not is_missing(inchikey):
-            hits.update(self._collect("inchikey", str(inchikey), sources=["comptox"]))
-        if not is_missing(smiles):
-            hits.update(self._collect("smiles", str(smiles), sources=["chembl"]))
+            hits.update(self._collect("inchikey", str(inchikey), sources=["comptox", "chembl"]))
 
         return result, self._pool(hits, "inchi"), None
 
@@ -2370,6 +2413,7 @@ class Search:
         result = self._empty_result(inchikey, "InChIKey")
         result["match_method"] = "exact_inchikey"
         result["InChIKey"] = inchikey
+        result["_query_inchikey"] = inchikey
 
         hits = self._collect("inchikey", inchikey)
         match_method = "exact_inchikey"
@@ -2425,7 +2469,11 @@ class Search:
         casrn = next(iter(comptox[0].get("CAS_candidates") or []), None)
         votes: Hits = {}
         if not is_missing(casrn):
-            votes = self._collect("cas", str(casrn), label=dtxsid, sources=others)
+            votes = self._collect(
+                "cas", str(casrn), label=dtxsid, sources=others, k=_MAX_CAS_ENTRIES
+            )
+            votes = _best_supported_entries({**votes, **owner})
+            del votes["comptox"]
         silent = [key for key in others if not votes.get(key)] + ["chembl"]
         echoes = self._cross_references({**votes, **owner}, silent, label=dtxsid)
 
@@ -2915,7 +2963,7 @@ class Search:
             (dropped before output).
         """
         result = dict(base_template)
-        members: List[Dict[str, Any]] = cluster["members"]
+        members = _without_unrelated_polymers(cluster["members"])
 
         opsin_match = any(m.get("_source_key") == "opsin" for m in members)
 
@@ -2959,6 +3007,11 @@ class Search:
 
         # ChEMBL, then the online services, fill only what the others left.
         fill_order = [k for k in self._SOURCE_KEYS if k != "chembl"] + ["chembl"] + self._ONLINE_KEYS
+        # For a structure query, a source whose structure is not the one asked for
+        # (0.8% of CompTox's contradict their own InChIKey) fills only gaps too.
+        fill_order.sort(
+            key=lambda k: _is_another_form(per_source.get(k), base_template.get("_query_inchikey"))
+        )
         applied: List[Dict[str, Any]] = []
         for source_key in fill_order:
             candidate = per_source.get(source_key)
@@ -2978,6 +3031,7 @@ class Search:
         result["canonical_smiles"] = norm["canonical_smiles"]
         result["kekulized_smiles"] = norm["kekulized_smiles"]
         self._set_structure_quality(result, norm, applied, query_structure_invalid)
+        _set_stereo_columns(result, [per_source[key] for key in independent])
 
         result["name"] = pick_first(result.get("name"), result.get("IUPAC_name"))
         result["IUPAC_name"] = pick_first(result.get("IUPAC_name"), result.get("name"))
@@ -3709,6 +3763,141 @@ def _cluster_candidates(
     first_seen = {id(cand): idx for idx, cand in enumerate(pool)}
     clusters.sort(key=lambda members: min(first_seen[id(c)] for c in members))
     return [{"members": members} for members in clusters]
+
+
+def _best_supported_entries(hits: Hits) -> Hits:
+    """Reduce each source to one entry: the one the other sources agree with.
+
+    ChEBI lists ``90-64-2``, racemic mandelic acid, under the (S) form and
+    under the racemate, in that order.  CompTox and PubChem have the racemate,
+    so ChEBI's racemate is the entry to compare with them.  Forms are compared
+    exactly, stereochemistry included.
+
+    An entry is not given up for one that only lacks the geometry of a double
+    bond: ChEBI's (Z) methazolamide stays, although the others draw it flat.
+
+    Args:
+        hits: Source key -> candidates for one registry number.
+
+    Returns:
+        The same sources with at most one candidate each.  Of several, it is
+        the one whose exact form most other sources give, and the first when
+        none is given by any.
+    """
+    best: Hits = {}
+    for key, cands in hits.items():
+        others = [
+            exact_form(cand)[0]
+            for other, theirs in hits.items() if other != key
+            for cand in theirs[:1]
+        ]
+        if not cands:
+            best[key] = []
+            continue
+        # max() keeps the first of equals, which is the source's own order.
+        chosen = max(cands, key=lambda c: others.count(exact_form(c)[0] or ""))
+        if adds_only_double_bonds(exact_form(cands[0]), exact_form(chosen)):
+            chosen = cands[0]
+        best[key] = [chosen]
+    return best
+
+
+def _is_another_form(cand: Optional[Dict[str, Any]], inchikey: Optional[str]) -> bool:
+    """Whether a candidate's structure is not the one an InChIKey names.
+
+    The standard flag is not compared, so a non-standard key matches the
+    standard one of the same structure.  False when either is unknown.
+
+    Args:
+        cand: Candidate record, or None.
+        inchikey: The InChIKey of the query, or None for a query by name or
+            number.
+    """
+    found = (cand or {}).get("structure_inchikey")
+    if is_missing(found) or is_missing(inchikey) or len(str(inchikey)) != 27:
+        return False
+    wanted = str(inchikey)
+    return (found[:23], found[24:]) != (wanted[:23], wanted[24:])
+
+
+def _without_unrelated_polymers(members: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Drop polymers that are in a cluster only because of their InChIKey.
+
+    ChEBI gives a polymer the InChIKey of its repeating unit, and for 365 keys
+    has no other entry.  2-Methoxyethyl methacrylate found by InChIKey would
+    be named poly(ethylene glycol) methyl ether methacrylate, and would count
+    ChEBI among its supporters.
+
+    Some of these entries are the same substance after all: ChEBI draws a salt
+    of open ratio, such as paromomycin sulfate, like a polymer.  So a polymer
+    is dropped only when it was found by structure, another source describes
+    the structure, and none of those shares a CAS number or preferred name
+    with it.  Synonyms are not compared with each other: PubChem lists
+    "PEG-MEM" under the monomer.
+
+    Args:
+        members: The candidates of one cluster.
+
+    Returns:
+        The members to build the result from; the same list when there is no
+        polymer to drop.
+    """
+    def normalise(text: Any) -> str:
+        return re.sub(r"\s+", " ", str(text).strip().lower())
+
+    def preferred(cand: Dict[str, Any]) -> set:
+        return {
+            normalise(cand[field]) for field in ("name", "IUPAC_name")
+            if not is_missing(cand.get(field))
+        }
+
+    def same_substance(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+        names_a, names_b = (set(map(normalise, _candidate_names(c))) for c in (a, b))
+        return bool(
+            set(a.get("CAS_candidates") or []) & set(b.get("CAS_candidates") or [])
+            or preferred(a) & names_b
+            or preferred(b) & names_a
+        )
+
+    others = [
+        m for m in members
+        if not m.get("polymer") and not m.get("derived_from") and m.get("_source_key") != "opsin"
+        and (m.get("CAS_candidates") or preferred(m))
+    ]
+    if not others:
+        return members
+
+    def unrelated(m: Dict[str, Any]) -> bool:
+        by_structure = m.get("derived_from") or m.get("_match_method") in _STRUCTURE_METHODS
+        return bool(
+            m.get("polymer") and by_structure and not any(same_substance(m, o) for o in others)
+        )
+
+    kept = [m for m in members if not unrelated(m)]
+    if len(kept) < len(members):
+        log.debug(
+            "Left out %s: a polymer with the InChIKey of %s.",
+            ", ".join(str(m.get("name")) for m in members if unrelated(m)), others[0].get("name"),
+        )
+    return kept
+
+
+def _set_stereo_columns(result: Dict[str, Any], candidates: List[Dict[str, Any]]) -> None:
+    """Fill ``stereo_agreement`` and ``stereo_alternatives``, in place.
+
+    Args:
+        result: The result being built, with its final ``InChIKey``.
+        candidates: The independent candidates behind it, one per source.
+    """
+    result["stereo_agreement"] = stereo_agreement(candidates)
+    if result["stereo_agreement"] in (None, STEREO_AGREEMENTS[0]):
+        return
+    alternatives: Dict[str, List[str]] = {}
+    for cand in candidates:
+        inchikey = exact_form(cand)[0]
+        if inchikey is not None and inchikey != result["InChIKey"]:
+            alternatives.setdefault(inchikey, []).append(str(cand.get("source")))
+    result["stereo_alternatives"] = alternatives or None
 
 
 def _has_structure_identity(cand: Dict[str, Any]) -> bool:

@@ -26,6 +26,7 @@ from collections import Counter
 from difflib import SequenceMatcher
 from itertools import combinations
 
+from .chebi_sdf import is_polymer_molfile
 from .utils import check_CASRN
 from .zeropm import ZeroPM
 from .chembl import CheMBL
@@ -318,16 +319,27 @@ def inchikey_from_smiles(smiles: Optional[str]) -> Optional[str]:
         >>> inchikey_from_smiles("OCC")
         'LFQSCWFLJHTTHZ-UHFFFAOYSA-N'
     """
-    if is_missing(smiles) or not RDKIT_AVAILABLE or Chem is None:
+    return _inchikey_from_inchi(_inchi_from_smiles(smiles))
+
+
+def _inchi_from_smiles(smiles: Optional[str]) -> Optional[str]:
+    """The standard InChI of a SMILES, or None when there is none to compute."""
+    mol = _mol_from_smiles_quietly(smiles)
+    if mol is None:
         return None
     try:
-        mol = Chem.MolFromSmiles(str(smiles))
-        if mol is None:
-            return None
-        inchi = Chem.MolToInchi(mol)
-        if is_missing(inchi):
-            return None
-        return Chem.InchiToInchiKey(inchi)
+        with rdBase.BlockLogs():
+            return Chem.MolToInchi(mol) or None
+    except Exception:
+        return None
+
+
+def _inchikey_from_inchi(inchi: Optional[str]) -> Optional[str]:
+    """The InChIKey of a standard InChI, or None for any other value."""
+    if is_missing(inchi) or not str(inchi).startswith("InChI=1S/") or not RDKIT_AVAILABLE:
+        return None
+    try:
+        return Chem.InchiToInchiKey(str(inchi)) or None
     except Exception:
         return None
 
@@ -519,12 +531,7 @@ def _reference_inchikey(inchi: Optional[str], inchikey: Optional[str]) -> Option
     """
     if not is_missing(inchikey) and len(str(inchikey)) == 27 and str(inchikey)[23] == "S":
         return str(inchikey)
-    if not is_missing(inchi) and str(inchi).startswith("InChI=1S/") and RDKIT_AVAILABLE:
-        try:
-            return Chem.InchiToInchiKey(str(inchi)) or None
-        except Exception:
-            return None
-    return None
+    return _inchikey_from_inchi(inchi)
 
 
 def _inchikey_of(mol: Any) -> Optional[str]:
@@ -711,6 +718,7 @@ def make_candidate(
     synonyms: Optional[str] = None,
     cas_candidates: Optional[List[str]] = None,
     derived_from: Optional[str] = None,
+    polymer: bool = False,
 ) -> Dict[str, Any]:
     """Build one source's answer in the shape every comparison expects.
 
@@ -723,6 +731,9 @@ def make_candidate(
     non-standard InChI or InChIKey, which CompTox and ZeroPM store for some
     substances, is replaced by the standard one; see
     [`standardize_inchi_and_key`][provesid.tools.standardize_inchi_and_key].
+    An InChIKey the source does not state is computed from its structure:
+    records are grouped by InChIKey, so ``OCC`` without a key would otherwise
+    be a different compound from ``CCO`` with one.
 
     A SMILES that RDKit cannot read is never passed on. It is rebuilt from the
     source's molfile or InChI, or repaired, when the result has the InChIKey
@@ -757,14 +768,19 @@ def make_candidate(
             display name. Such a candidate is an echo, not a second opinion,
             and [`compute_consensus`][provesid.tools.compute_consensus] does
             not count it.
+        polymer: Whether the source's record is a polymer drawn as its
+            repeating unit. Its InChIKey is then the unit's, and says nothing
+            about which substance the record is.
 
     Returns:
         The candidate record: a dict with the keys ``source``, ``name``,
         ``IUPAC_name``, ``molecular_formula``, ``SMILES``,
         ``canonical_smiles``, ``InChI``, ``InChIKey``, ``DTXSID``,
         ``molecular_mass``, ``Synonyms``, ``CAS_candidates``,
-        ``structure_status``, ``structure_origin``, ``source_smiles_raw`` and
-        ``derived_from``.
+        ``structure_status``, ``structure_origin``, ``source_smiles_raw``,
+        ``derived_from``, ``polymer``, and ``structure_inchi`` and
+        ``structure_inchikey``, which are computed from ``SMILES`` and can
+        differ from what the source states.
 
     Examples:
         >>> cand = make_candidate("ChEBI", name="aspirin", smiles="CC(=O)Oc1ccccc1C(=O)O")
@@ -772,6 +788,8 @@ def make_candidate(
         'CC(=O)Oc1ccccc1C(=O)O'
         >>> round(cand["molecular_mass"], 2)
         180.16
+        >>> make_candidate("CACTUS", smiles="OCC")["InChIKey"]
+        'LFQSCWFLJHTTHZ-UHFFFAOYSA-N'
         >>> make_candidate("CompTox", smiles="CC(=O)C1C(=O)OC(C)=CC1=O",
         ...                inchikey="PGRHXDWITVMQBC-UHFFFAOYNA-N")["InChIKey"]
         'PGRHXDWITVMQBC-UHFFFAOYSA-N'
@@ -789,6 +807,8 @@ def make_candidate(
     )
     canonical_smiles, rdkit_mass = smiles_to_canonical_and_mass(smiles)
     inchi, inchikey = standardize_inchi_and_key(smiles, inchi, inchikey)
+    structure_inchi = _inchi_from_smiles(smiles)
+    structure_inchikey = _inchikey_from_inchi(structure_inchi)
     return {
         "source": source,
         "name": name,
@@ -797,7 +817,7 @@ def make_candidate(
         "SMILES": smiles,
         "canonical_smiles": canonical_smiles,
         "InChI": inchi,
-        "InChIKey": inchikey,
+        "InChIKey": pick_first(inchikey, structure_inchikey, _inchikey_from_inchi(inchi)),
         "DTXSID": dtxsid,
         "molecular_mass": pick_first(to_float(molecular_mass), rdkit_mass),
         "Synonyms": synonyms,
@@ -806,7 +826,187 @@ def make_candidate(
         "structure_origin": structure_origin,
         "source_smiles_raw": raw_smiles,
         "derived_from": derived_from,
+        "polymer": polymer,
+        "structure_inchi": structure_inchi,
+        "structure_inchikey": structure_inchikey,
     }
+
+
+STEREO_AGREEMENTS = ("agree", "incomplete", "contradictory")
+"""How the exact forms several sources give for one compound compare.
+
+``agree``
+    The same stereochemistry and isotopes in every source.
+``incomplete``
+    The forms differ, but one only leaves out what the other states: a flat
+    structure beside an enantiomer, or a double bond without its geometry.
+``contradictory``
+    Two sources state different things: opposite configurations, or a
+    labelled and an unlabelled compound.
+"""
+
+
+def exact_form(candidate: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+    """The exact compound a candidate stands for, as ``(InChIKey, InChI)``.
+
+    That of its structure when it has one, since the structure is what a
+    result returns; what the source states otherwise.
+
+    Args:
+        candidate: A record from
+            [`make_candidate`][provesid.tools.make_candidate].
+
+    Returns:
+        The InChIKey and the InChI, each None when unknown.
+
+    Examples:
+        >>> exact_form(make_candidate("CompTox", smiles="CC=CC",
+        ...                           inchikey="IAQRGUVFOMOMEM-ONEGZZNKSA-N"))[0]
+        'IAQRGUVFOMOMEM-UHFFFAOYSA-N'
+    """
+    if not is_missing(candidate.get("structure_inchikey")):
+        return candidate["structure_inchikey"], candidate.get("structure_inchi")
+    inchikey, inchi = candidate.get("InChIKey"), candidate.get("InChI")
+    return (
+        None if is_missing(inchikey) else str(inchikey),
+        None if is_missing(inchi) else str(inchi),
+    )
+
+
+def _split_inchi(inchi: str) -> Tuple[str, str]:
+    """An InChI as (main and stereo layers without protonation, isotope layers)."""
+    main, _, isotopes = inchi.partition("/i")
+    return re.sub(r"/p[+-]\d+", "", main), isotopes
+
+
+def compare_stereo(left: Tuple[Optional[str], Optional[str]],
+                   right: Tuple[Optional[str], Optional[str]]) -> str:
+    """Compare the stereochemistry of two forms of one compound.
+
+    Both must have the same InChIKey skeleton. Their InChIs are compared
+    rather than their SMILES, so that two tautomers, or an acid and its anion,
+    differ only if their stereochemistry does.
+
+    Args:
+        left: One form, as [`exact_form`][provesid.tools.exact_form] gives it.
+        right: The other form.
+
+    Returns:
+        One of [`STEREO_AGREEMENTS`][provesid.tools.STEREO_AGREEMENTS]. With
+        an InChIKey only, a key without stereochemistry is ``"incomplete"``
+        beside one that has some, and two different ones that both have some
+        are ``"contradictory"``.
+
+    Examples:
+        >>> form = lambda smiles: exact_form(make_candidate("x", smiles=smiles))
+        >>> compare_stereo(form("CC=CC"), form("C/C=C/C"))
+        'incomplete'
+        >>> compare_stereo(form("C/C=C\\\\C"), form("C/C=C/C"))
+        'contradictory'
+        >>> compare_stereo(form("C[C@H](N)C(=O)O"), form("C[C@H](N)C(=O)[O-]"))
+        'agree'
+    """
+    (left_key, left_inchi), (right_key, right_inchi) = left, right
+    if left_key == right_key:
+        return "agree"
+
+    if left_inchi and right_inchi:
+        (left_main, left_isotopes) = _split_inchi(left_inchi)
+        (right_main, right_isotopes) = _split_inchi(right_inchi)
+        if left_isotopes != right_isotopes:
+            return "contradictory"
+        if left_main == right_main:
+            return "agree"
+        if RDKIT_AVAILABLE and Chem is not None:
+            with rdBase.BlockLogs():
+                left_mol, right_mol = Chem.MolFromInchi(left_main), Chem.MolFromInchi(right_main)
+            if left_mol is not None and right_mol is not None:
+                # As a query, an atom or bond without stereo matches any.
+                one_has_less = (
+                    left_mol.HasSubstructMatch(right_mol, useChirality=True)
+                    or right_mol.HasSubstructMatch(left_mol, useChirality=True)
+                )
+                return "incomplete" if one_has_less else "contradictory"
+
+    left_block, right_block = str(left_key)[15:23], str(right_key)[15:23]
+    if left_block == right_block:
+        return "agree"
+    return "incomplete" if "UHFFFAOY" in (left_block, right_block) else "contradictory"
+
+
+def adds_only_double_bonds(specific: Tuple[Optional[str], Optional[str]],
+                           general: Tuple[Optional[str], Optional[str]]) -> bool:
+    """Whether one form is another plus the geometry of double bonds.
+
+    Such detail is safe to keep: a registry number given to a compound
+    without its geometry still means that compound, usually the *trans* one.
+    A stereocentre is different, since a racemate has its own number.
+
+    Args:
+        specific: The form that may say more, as
+            [`exact_form`][provesid.tools.exact_form] gives it.
+        general: The form that may say less.
+
+    Returns:
+        True when ``specific`` states the geometry of more double bonds,
+        contradicts none, and the two are otherwise the same. False when an
+        InChI is missing.
+
+    Examples:
+        >>> form = lambda smiles: exact_form(make_candidate("x", smiles=smiles))
+        >>> adds_only_double_bonds(form("C/C=C/C"), form("CC=CC"))
+        True
+        >>> adds_only_double_bonds(form("CC=CC"), form("C/C=C/C"))
+        False
+        >>> adds_only_double_bonds(form("C[C@H](O)CC"), form("CC(O)CC"))
+        False
+    """
+    if not specific[1] or not general[1]:
+        return False
+
+    def without_bonds(inchi: str) -> Tuple[str, int]:
+        """The InChI without its /b layer, and how many bonds that defines."""
+        layer = re.search(r"/b[^/]*", inchi)
+        if layer is None:
+            return inchi, 0
+        return inchi.replace(layer.group(), "", 1), len(re.findall(r"[+-](?=,|$)", layer.group()))
+
+    specific_rest, specific_bonds = without_bonds(specific[1])
+    general_rest, general_bonds = without_bonds(general[1])
+    return (
+        specific_rest == general_rest
+        and specific_bonds > general_bonds
+        and compare_stereo(specific, general) == "incomplete"
+    )
+
+
+def stereo_agreement(candidates: List[Dict[str, Any]]) -> Optional[str]:
+    """Whether several sources give one compound the same stereochemistry.
+
+    Args:
+        candidates: Independent candidates for one compound: the same
+            InChIKey skeleton, one per source.
+
+    Returns:
+        The worst comparison of any two, one of
+        [`STEREO_AGREEMENTS`][provesid.tools.STEREO_AGREEMENTS]; None when
+        fewer than two of them have a structure or an InChIKey to compare.
+
+    Examples:
+        >>> flat = make_candidate("ChEBI", smiles="CC(O)C(=O)O")
+        >>> left = make_candidate("CompTox", smiles="C[C@H](O)C(=O)O")
+        >>> right = make_candidate("PubChemID", smiles="C[C@@H](O)C(=O)O")
+        >>> stereo_agreement([flat, left]), stereo_agreement([flat, left, right])
+        ('incomplete', 'contradictory')
+        >>> stereo_agreement([left]) is None
+        True
+    """
+    forms = [form for form in map(exact_form, candidates) if form[0] is not None]
+    if len(forms) < 2:
+        return None
+    distinct = list(dict(forms).items())
+    found = {compare_stereo(a, b) for a, b in combinations(distinct, 2)} | {"agree"}
+    return max(found, key=STEREO_AGREEMENTS.index)
 
 
 def candidate_similarity(left: Dict[str, Any], right: Dict[str, Any]) -> float:
@@ -1145,7 +1345,8 @@ def candidate_from_chebi_row(row: Dict[str, Any]) -> Dict[str, Any]:
         The candidate record. ChEBI states no mass, so the mass comes from
         RDKit via [`make_candidate`][provesid.tools.make_candidate]. The
         row's molfile is passed on, so that a SMILES ChEBI exported without
-        an aromatic N-H (6% of its records) is rebuilt from it. The CAS
+        an aromatic N-H (6% of its records) is rebuilt from it, and so that
+        a polymer is recognised. The CAS
         numbers come from the ``CAS Registry Numbers`` field alone: the rest
         of the row, the InChI in particular, can contain CAS-shaped strings.
         ChEBI lists them sorted as text, which is no ranking, so they are
@@ -1169,6 +1370,7 @@ def candidate_from_chebi_row(row: Dict[str, Any]) -> Dict[str, Any]:
         inchikey=row.get("INCHIKEY"),
         synonyms=normalize_synonyms(row.get("SYNONYM")),
         cas_candidates=sort_cas_by_number(extract_cas_values(row.get("CAS Registry Numbers"))),
+        polymer=is_polymer_molfile(row.get("molfile")),
     )
 
 
@@ -1609,10 +1811,12 @@ def identity_consistent(
     them agree: a result can be assembled whose key belongs to another
     compound than its SMILES. This compares the key and formula RDKit derives
     from the structure with the stated ones. The keys must have the same
-    skeleton (first block) and protonation flag (last letter): stereo is
-    not compared, because a SMILES export routinely loses a double bond's
-    or a centre's configuration that the key, made from the molfile, keeps
-    (ChEBI's cefodizime), and that is not a different compound. The formula
+    skeleton (first block) and protonation flag (last letter), and the same
+    stereochemistry and isotopes (second block) when the stated key has any.
+    A structure that lost a configuration its key has, or has the opposite
+    one, is not the compound the key names: 0.6% of CompTox's records are
+    such pairs. A stated key without stereo is not held against a structure
+    that has some, since it does not contradict it. The formula
     must have the same element counts (see
     [`formula_element_counts`][provesid.tools.formula_element_counts]).
 
@@ -1631,8 +1835,10 @@ def identity_consistent(
         True
         >>> identity_consistent("CCO", formula="C3H8O")
         False
-        >>> identity_consistent("C/C=C/C", "IAQRGUVFOMOMEM-UHFFFAOYSA-N")   # stereo is not compared
+        >>> identity_consistent("C/C=C/C", "IAQRGUVFOMOMEM-UHFFFAOYSA-N")   # no stereo stated
         True
+        >>> identity_consistent("CC=CC", "IAQRGUVFOMOMEM-ONEGZZNKSA-N")     # the key says trans
+        False
         >>> identity_consistent(None, "LFQSCWFLJHTTHZ-UHFFFAOYSA-N") is None
         True
     """
@@ -1642,10 +1848,7 @@ def identity_consistent(
 
     verdicts: List[bool] = []
     if not is_missing(inchikey):
-        structure_key, stated_key = _inchikey_of(mol) or "", str(inchikey)
-        verdicts.append(
-            structure_key[:14] == stated_key[:14] and structure_key[-1:] == stated_key[-1:]
-        )
+        verdicts.append(_keys_agree(_inchikey_of(mol), inchikey))
     stated_counts = formula_element_counts(formula)
     structure_counts = formula_element_counts(structure_formula(smiles))
     if stated_counts is not None and structure_counts is not None:

@@ -3,7 +3,7 @@
 **Date:** 2026-12-31
 **Author:** Ali A Eftekhari + Claude Code
 **Source:** `opus_audit.md` (revision 3)
-**Status:** In progress. Step 0 done 2026-12-31; step 1 is next
+**Status:** In progress. Steps 0 and 1 done 2026-12-31; step 2 is next
 
 IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommendations are taken as decided.
 
@@ -13,7 +13,7 @@ IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommend
    - Record the seven decisions in Part VI of `opus_audit.md`.
    - T-1 data: delete the two `*_element_class_mapping.csv` files in `~/.local/share/provesid/chebifier/data/chebi_v244/` and clear the chebifier cache. Cached classifications must then be computed again.
    - List the `EXProves` and `pKa` compounds to recheck. Those projects are not edited. The list is `plans/2026-12-31-taxonomy-recheck.csv`; see T-1 for why it is not complete.
-1. **Structure lookup**
+1. **Structure lookup** (done)
    - D-1: keep a list per InChIKey and InChI, mark polymers from the molfile, rank neutral entries before zwitterions, rebuild the index.
    - Then S-1 and S-4: query every source by InChIKey.
    - S-2 steps 1 and 2, and S-12: add `stereo_agreement` and the competing InChIKeys, and prefer the entry that matches the other sources.

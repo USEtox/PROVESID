@@ -122,7 +122,9 @@ sent. How the requests are paced and retried is described in
 | `InChI`, `InChIKey` | InChI and full InChIKey |
 | `DTXSID` | CompTox substance identifier |
 | `Synonyms` | semicolon-separated synonyms |
-| `parent_smiles`, `parent_inchikey` | the structure after salt stripping (`strip_salts=True`) |
+| `parent_smiles`, `parent_inchikey` | the neutral compound a salt or solvate is made from, when it differs from the row's structure (`strip_salts=True`); see [Parents](#parents) |
+| `parent_status` | `unchanged`, `found`, `ambiguous`, `metal` or `inorganic` (`strip_salts=True`) |
+| `parent_fragments` | the compounds an `ambiguous` parent could be |
 | `foundby` | how the match was found |
 | `source` | the source that provided the primary SMILES |
 | `source_details` | per-source record of what each database returned |
@@ -133,6 +135,7 @@ sent. How the requests are paced and retried is described in
 | `source_match_scores` | per-source agreement scores |
 | `hit_rank` | rank among the hits for this query (0 = best) |
 | `n_source_support` | independent databases carrying this structure, stereochemistry aside; see `stereo_agreement` |
+| `parent_support` | independent databases with any form of the same parent: this salt, another one, a hydrate or the free acid; see [Parents](#parents) |
 | `opsin_smiles` | OPSIN's parse of a name query (`use_opsin=True`) |
 | `structure_status` | `valid`, `repaired:molfile` / `repaired:inchi` / `repaired:nh_repair`, `invalid` or `none`; see [Structure quality](#structure-quality) |
 | `identity_consistent` | whether the InChIKey and formula the sources state belong to the structure |
@@ -234,9 +237,57 @@ The row holds one form, and `stereo_alternatives` the others with their
 sources. Check it before using a structure for anything that depends on
 stereochemistry. It does not change the confidence or set `conflict`.
 
-When ChEBI lists a CAS number under several entries, the one the other sources
-give is used: the racemate for `90-64-2`, *trans*-resveratrol for `501-36-0`.
-An entry is not given up for one that only lacks the geometry of a double bond.
+Which form a query by CAS number, name or DTXSID returns:
+
+1. **The one most databases give.** A racemate's number must not turn into one
+   enantiomer because ChEBI holds that enantiomer: `119738-06-6` is
+   quizalofop-tefuryl, with ChEBI's quizalofop-P-tefuryl in
+   `stereo_alternatives`. When several forms are given equally often, it is the
+   first source's: ChEBI, then CompTox, then PubChem.
+2. **With the geometry of its double bonds, if a database knows it.** Acid
+   Orange 7 (`633-96-5`) keeps ChEBI's (*E*) azo group, although CompTox and
+   PubChem draw it without geometry. When databases state different
+   geometries, the most common form stays.
+
+The name and identifiers come from the databases that hold the returned form,
+and from the others only where those have none. When ChEBI lists a CAS number
+under several entries, the same rules choose among them: the racemate for
+`90-64-2`, *trans*-resveratrol for `501-36-0`.
+
+The cost of the first rule is that some single-enantiomer compounds lose detail
+that one database has. A SMILES, InChI or InChIKey query always returns the
+form it asks for.
+
+## Parents
+
+With `strip_salts=True`, the row also names the compound its salt or solvate is
+made from. The row's own structure stays as it is.
+
+```python
+s = Search("cas", strip_salts=True)
+s.search(["113-52-0", "2272-11-9"])[["name", "parent_status", "parent_smiles", "parent_fragments"]]
+```
+
+| `parent_status` | Meaning |
+|---|---|
+| `unchanged` | the structure is a neutral organic compound already |
+| `found` | counter-ions, solvents or a charge were removed; see `parent_smiles` |
+| `ambiguous` | several organic compounds are left, listed in `parent_fragments`: ethanolamine oleate (`2272-11-9`) is as much ethanolamine as oleic acid |
+| `metal` | a transition-metal compound, which is not taken apart |
+| `inorganic` | nothing organic in it |
+
+Salts and solvents are recognised by ChEMBL's structure pipeline and its list
+of about 160, so the parent of a pamoate or picrate is the drug, not the larger
+acid. `salt_smarts=` adds patterns to that list; each must match a whole
+fragment. The parent is redrawn, neutral and in ChEMBL's preferred tautomer. Two
+limits come from the list: ethanolamines are on it and some fatty acids are
+not, so triethanolamine isostearate gives isostearic acid.
+[`parent_structure`](../api/parents.md) does the same for one SMILES.
+
+`parent_support` is filled with or without `strip_salts`. When two databases
+hold a sodium salt under a CAS number and a third its free acid,
+`n_source_support` is 2 and `parent_support` 3. It does not enter the
+confidence, and `min_source_support=` counts `n_source_support`.
 
 ## Conflicts
 
@@ -255,13 +306,14 @@ df[["name", "source", "conflict", "n_clusters", "runner_up_sources", "confidence
 
 CompTox's record for this CAS number is a 1,2,4-thiadiazole; PubChem's is
 cefquinome. A *conflict* is a different compound as the best answer of an
-independent database — not a salt, solvate, charge state or stereoisomer of
-this one (they compare by the InChIKey skeleton of their largest fragment,
-neutralised and in RDKit's canonical tautomer), not
+independent database — not a salt, solvate, charge state, stereoisomer or
+tautomer of this one (they compare by the InChIKey skeleton of their
+[parent](#parents)), not the ring form of a sugar beside its open chain, not
 a lower-ranked alternative, and not a fuzzy or formula match, whose
 results are alternatives by design. The confidence of a contested row is
-multiplied by its share of the independent databases behind the two readings:
-a one-against-one split halves it, two against one keeps two thirds.
+multiplied by its share of the independent databases behind it and every
+answer that disputes it: a one-against-one split halves it, two against one
+keeps two thirds, and three databases with three answers leave a third each.
 
 `on_conflict="refuse"`, part of the `"strict"` preset, returns a no-match row
 with `conflict=True` instead of choosing. That costs answers the majority gets

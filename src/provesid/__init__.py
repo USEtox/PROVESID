@@ -109,10 +109,10 @@ from .resolver import (
 from .utils import check_CASRN
 from .zeropm import ZeroPM
 from .reach import REACHDossierID
+from .parents import PARENT_STATUSES, Parent, parent_structure, strip_salts
 from .search import (
     Search,
     normalize_structure,
-    strip_salts,
     resolve_cascade,
     mw_within,
     OUTPUT_COLUMNS,

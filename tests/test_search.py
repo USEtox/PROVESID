@@ -19,7 +19,6 @@ from provesid.search import (
     Search,
     _any_candidate,
     normalize_structure,
-    strip_salts,
 )
 
 
@@ -291,43 +290,6 @@ class TestNormalizeStructure:
     def test_empty_string_returns_empty(self):
         rec = normalize_structure("")
         assert rec["canonical_smiles"] is None
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# strip_salts
-# ─────────────────────────────────────────────────────────────────────────────
-
-class TestStripSalts:
-    def test_nacl_salt_removed(self):
-        result = strip_salts("[Na+].[Cl-].CC(=O)O")
-        # Parent should be acetic acid
-        assert result is not None
-        norm = normalize_structure(result)
-        # Acetic acid canonical SMILES
-        assert norm["inchikey"] is not None
-
-    def test_largest_fragment_selected(self):
-        # Two fragments: ethanol (larger) and water (smaller)
-        result = strip_salts("CCO.O")
-        assert result is not None
-        norm = normalize_structure(result)
-        assert norm["mol_weight"] is not None
-        # Should keep ethanol (~46 Da), not water (~18 Da)
-        assert norm["mol_weight"] > 30
-
-    def test_single_fragment_unchanged(self):
-        smiles = "CC(=O)Oc1ccccc1C(=O)O"
-        result = strip_salts(smiles)
-        assert result is not None
-
-    def test_none_input_returns_none(self):
-        result = strip_salts(None)
-        assert result is None
-
-    def test_extra_smarts_applied(self):
-        # Extra SMARTS "[Na]" should strip sodium
-        result = strip_salts("[Na]CC(=O)O", extra_smarts=["[Na]"])
-        assert result is not None
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -158,6 +158,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - **Fix, step 2:** when a source has several entries for the CAS number, use the one that matches the other sources. This settles 10 of the 133 cases, including both examples above.
 - **Steps 1 and 2 done 2026-12-31**, as `stereo_agreement` and `stereo_alternatives`. One addition to step 2, following decision 2: ChEBI's first entry is kept when the better supported one only lacks the geometry of a double bond, as for methazolamide (`554-57-4`).
 - **Fix, step 3 (needs a decision):** choose between the remaining forms by the rule in Part VI, question 2.
+- **Step 3 done 2026-12-31.** With equally many sources for two forms, the first source decides, as before. Of 10,128 USEtox CAS numbers, 135 return another form or structure; 100 of these gain the geometry of a double bond.
 - **Applies to CAS number, name and other registry queries only.** When the user gives an InChIKey or SMILES, that exact form must be returned. This already works for the ten compounds tried, including both mandelic acids and *trans*-resveratrol; add it as a test so that step 3 does not break it.
 
 ### S-11 [HIGH] `strip_salts` can return the counter-ion as the parent [run]
@@ -181,6 +182,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
   4. If the library sets its exclusion flag (many metal compounds), report no parent.
 - **Changes to expect:** the parent comes back neutral, while `strip_salts` now keeps the charge of an anion. The library also redraws some tautomers (imidic acid to amide). Use it only for the parent columns and for comparison, never for `SMILES`.
 - **Limit:** ethanolamines are on the salt list and some fatty acids are not, so triethanolamine isostearate gives isostearic acid.
+- **Done 2026-12-31**, in `provesid/parents.py`. On all CompTox pamoates and embonates the acid is returned for 2 of 30 (24 before), and on all picrates for 8 of 344 (255 before); those 10 hold no other organic compound. Two departures from the library: isotopes and the stereochemistry of tartaric acid are kept.
 
 ### S-3 [HIGH] The Tanimoto fallback cannot find anything [run]
 - **Location:** `search.py:2496-2561`
@@ -194,6 +196,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - Monosodium glutamate splits into two clusters, but `strict` still resolves it.
 - The conflict penalty counts only the strongest rival, so a 1:1:1 split scores 0.50 instead of 0.33 [read].
 - **Fix:** count all disputing sources, and recognise ring/chain pairs for common sugars.
+- **Done 2026-12-31.** Any reducing sugar is recognised, by opening its ring. `strict` still needs two databases with the same drawn form, so its answer for a sugar depends on the ChEBI release: `parent_support` does not count towards `min_source_support`.
 
 ### S-4 [HIGH] A candidate without an InChIKey forms its own cluster [run]
 - **Location:** `search.py:3625-3645`, `tools.py` (`make_candidate`)
@@ -210,6 +213,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - **Location:** `search.py:517-519`
 - Custom patterns replace RDKit's list instead of adding to it. A pattern such as `CC(=O)O` is wrapped in brackets, fails to parse, and the input comes back unstripped.
 - **Fix:** run the default remover first, then the custom one, without adding brackets.
+- **Done 2026-12-31**, with the custom patterns first, so that a salt on both lists cannot leave the custom one behind.
 
 ### S-12 [MEDIUM] CompTox structures that contradict their own InChIKey are not flagged [run]
 - In 31,554 random CompTox rows, 243 (0.8%) have a SMILES whose InChIKey disagrees with the stored one:

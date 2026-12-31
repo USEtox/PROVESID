@@ -9,6 +9,7 @@ example on it is run as a doctest. Everything listed is importable from
 | | |
 |---|---|
 | [`Search`](search.md) | resolve CAS numbers, names, SMILES, InChIs, InChIKeys, DTXSIDs and formulas across the offline databases |
+| [`parent_structure`, `strip_salts`](parents.md) | the compound a salt or solvate is made from |
 | [`datasets`](datasets.md) | install, inspect and remove the offline databases |
 
 ## Offline databases

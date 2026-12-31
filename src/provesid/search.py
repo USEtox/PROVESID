@@ -59,7 +59,7 @@ Examples:
 
     >>> Search("smiles", strip_salts=True, show_progress=False).search(
     ...     "CC(=O)[O-].[Na+]")[["parent_smiles", "name"]].values.tolist()
-    [['CC(=O)[O-]', 'sodium acetate']]
+    [['CC(=O)O', 'sodium acetate']]
     >>> Search("inchikey", inchikey_skeleton=True, show_progress=False).search(
     ...     "BSYNRYMUTXBXSQ-UHFFFAOYSA-N")["CASRN"].tolist()
     ['50-78-2']
@@ -74,7 +74,7 @@ from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 from types import TracebackType
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple, Type, Union
 
 import pandas as pd
 from tqdm import tqdm
@@ -84,6 +84,7 @@ from .chembl import CheMBL
 from .comptox import CompToxID
 from .datasets import DATASETS, fetch_command, human_bytes, require
 from .opsin import PYOPSIN
+from .parents import compile_salt_patterns, parent_keys, parent_structure, same_parent
 from .pubchem import PubChemAPI
 from .pubchem_id import PubChemID
 from .resolver import NCIChemicalIdentifierResolver
@@ -95,6 +96,7 @@ from .tools import (
     adds_only_double_bonds,
     apply_candidate_to_result,
     candidate_compatible_with_consensus,
+    compare_stereo,
     compute_consensus,
     exact_form,
     formula_element_counts,
@@ -111,18 +113,13 @@ from .tools import (
 
 # ── Optional RDKit ─────────────────────────────────────────────────────────────
 try:
-    from rdkit import Chem, rdBase
+    from rdkit import Chem
     from rdkit.Chem import Descriptors
-    from rdkit.Chem.MolStandardize import rdMolStandardize
-    from rdkit.Chem.SaltRemover import SaltRemover as _SaltRemover
 
     RDKIT_AVAILABLE = True
 except ImportError:  # pragma: no cover
     Chem = None  # type: ignore[assignment]
-    rdBase = None  # type: ignore[assignment]
-    rdMolStandardize = None  # type: ignore[assignment]
     Descriptors = None  # type: ignore[assignment]
-    _SaltRemover = None  # type: ignore[assignment]
     RDKIT_AVAILABLE = False
 
 # ── Optional rapidfuzz ─────────────────────────────────────────────────────────
@@ -216,6 +213,8 @@ OUTPUT_COLUMNS: List[str] = [
     "Synonyms",
     "parent_smiles",
     "parent_inchikey",
+    "parent_status",
+    "parent_fragments",
     "foundby",
     "source",
     "source_details",
@@ -226,6 +225,7 @@ OUTPUT_COLUMNS: List[str] = [
     "source_match_scores",
     "hit_rank",
     "n_source_support",
+    "parent_support",
     "opsin_smiles",
     "structure_status",
     "identity_consistent",
@@ -243,6 +243,23 @@ OUTPUT_COLUMNS: List[str] = [
 
 ``return_alternatives=True`` adds an ``alternatives`` column after them. A
 column no candidate filled is still there, holding None.
+
+With ``strip_salts=True``, four columns describe the compound a salt or solvate
+is made from. They never replace the row's own structure:
+
+``parent_smiles``, ``parent_inchikey``
+    The parent, neutral, when it differs from the structure of the row.
+``parent_status``
+    ``unchanged``, ``found``, ``ambiguous``, ``metal`` or ``inorganic``: see
+    [`PARENT_STATUSES`][provesid.parents.PARENT_STATUSES].
+``parent_fragments``
+    When it is ``ambiguous``, the list of compounds it could be, as SMILES.
+
+``n_source_support`` counts the independent databases with the structure of
+the row, stereochemistry aside, and ``parent_support`` those with any form of
+the same parent: the salt, a hydrate, the free acid. It is never the lower of
+the two, and does not enter the confidence. For fuzzy and formula matches,
+whose results are alternatives by design, the two are equal.
 
 The last columns are quality control, and say whether the structure in a row can
 be used as it is:
@@ -281,8 +298,9 @@ be used as it is:
     True when an independent source's best answer for the query is a
     different compound --- not a salt, solvate or stereoisomer of this one.
     The confidence of a contested row is multiplied by its share of the
-    independent sources behind the two readings, so a one-against-one or
-    two-against-two split scores half of what an unopposed answer would.
+    independent sources behind it and every answer that disputes it, so a
+    one-against-one split scores half of what an unopposed answer would, and
+    three sources with three answers a third.
     ``preset="strict"`` (``on_conflict="refuse"``) returns no structure for
     a conflicted query.
 ``runner_up_inchikey``, ``runner_up_sources``, ``runner_up_confidence``
@@ -445,67 +463,6 @@ def normalize_structure(smiles: Optional[str]) -> Dict[str, Any]:
         return empty
 
 
-def strip_salts(
-    smiles: Optional[str],
-    extra_smarts: Optional[List[str]] = None,
-) -> Optional[str]:
-    """Remove salt/solvent fragments from a SMILES and return the parent SMILES.
-
-    Uses RDKit's ``SaltRemover`` with its default salt definitions, then picks
-    the largest fragment by heavy-atom count when multiple fragments remain.
-
-    Args:
-        smiles: Input SMILES (may contain ``.``-separated fragments).
-        extra_smarts: Optional list of additional SMARTS patterns to strip.
-
-    Returns:
-        SMILES of the parent (desalted) molecule, or ``None`` when RDKit is
-        unavailable or the input is invalid.  Returns the original SMILES
-        unchanged when no fragments are removed.
-
-    Examples:
-        >>> strip_salts("[Na+].[Cl-].CC(=O)O")
-        'CC(=O)O'
-        >>> strip_salts("CC(=O)[O-].[Na+]")    # the anion keeps its charge
-        'CC(=O)[O-]'
-    """
-    if is_missing(smiles) or not RDKIT_AVAILABLE or Chem is None or _SaltRemover is None:
-        return smiles  # type: ignore[return-value]
-
-    try:
-        mol = Chem.MolFromSmiles(str(smiles))
-        if mol is None:
-            return None
-
-        # Build remover with optional extra patterns
-        if extra_smarts:
-            smarts_block = "\n".join(f"[{s}]" if not s.startswith("[") else s for s in extra_smarts)
-            remover = _SaltRemover(defnData=smarts_block)
-        else:
-            remover = _SaltRemover()
-
-        stripped = remover.StripMol(mol)
-        if stripped is None:
-            stripped = mol
-
-        # Pick the largest fragment if still multi-component
-        frags = Chem.rdmolops.GetMolFrags(stripped, asMols=True)
-        if not frags:
-            # SaltRemover stripped everything (all fragments are known salts).
-            # Fall back to the largest fragment of the original molecule.
-            frags = Chem.rdmolops.GetMolFrags(mol, asMols=True)
-        if len(frags) > 1:
-            stripped = max(frags, key=lambda m: m.GetNumHeavyAtoms())
-        elif len(frags) == 1:
-            stripped = frags[0]
-
-        result = Chem.MolToSmiles(stripped, canonical=True)
-        return result if result else None
-    except Exception as exc:
-        log.warning("strip_salts failed for SMILES %r: %s", smiles, exc)
-        return smiles  # type: ignore[return-value]
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Search class
 # ─────────────────────────────────────────────────────────────────────────────
@@ -530,9 +487,9 @@ class Search:
       cut-off (enabled with ``fuzzy=True``).
     - **InChIKey skeleton matching**: 14-character connectivity-layer prefix
       search (enabled with ``inchikey_skeleton=True``).
-    - **Salt/solvent stripping**: RDKit SaltRemover + largest-fragment picker
-      (enabled with ``strip_salts=True``); ``parent_smiles`` and
-      ``parent_inchikey`` populated in results.
+    - **Salt/solvent stripping**: ChEMBL's structure pipeline and salt list
+      (enabled with ``strip_salts=True``); the ``parent_*`` columns name the
+      parent, or say that there is no single one.
     - **Candidate pooling + structure clustering**: the top-``k`` candidates from
       every source are pooled and clustered into distinct compounds by InChIKey
       (skeleton-aware), so a wrong top hit from one source no longer dominates.
@@ -774,16 +731,18 @@ class Search:
                 for that argument alone, so ``Search("name",
                 preset="strict", n_hits=3)`` is strict with three hits.  The
                 values in force are [`settings`][provesid.search.Search.settings].
-            strip_salts: Strip salt/solvent fragments and populate
-                ``parent_smiles`` / ``parent_inchikey`` columns.
+            strip_salts: Find the parent of each salt or solvate and fill the
+                ``parent_*`` columns (see
+                [`parent_structure`][provesid.parents.parent_structure]).
             fuzzy: *Preset.*  Enable fuzzy name matching when an exact name
                 match fails.  Requires rapidfuzz.  Balanced: ``False``.
             inchikey_skeleton: *Preset.*  When True, fall back to 14-character
                 InChIKey prefix matching when an exact InChIKey match fails.
                 Balanced: ``False``.
             show_progress: Display a tqdm progress bar during batch queries.
-            salt_smarts: Additional SMARTS patterns passed to
-                [`strip_salts`][provesid.search.strip_salts] when ``strip_salts=True``.
+            salt_smarts: SMARTS of further fragments to remove when
+                ``strip_salts=True``, in addition to ChEMBL's salts and
+                solvents.  A pattern must match a whole fragment.
             n_hits: *Preset.*  Default number of ranked hits to return per
                 query.  Either a positive integer or the literal ``"all"``.
                 Balanced: ``1`` (one row per query).  Can be overridden
@@ -996,6 +955,7 @@ class Search:
         self.inchikey_skeleton = bool(chosen["inchikey_skeleton"])
         self.show_progress = show_progress
         self.salt_smarts: List[str] = list(salt_smarts or [])
+        compile_salt_patterns(self.salt_smarts)    # raises for a pattern that is not SMARTS
 
         # Multi-hit / tuning attributes
         self.n_hits = self._validate_n_hits(chosen["n_hits"])
@@ -1880,6 +1840,8 @@ class Search:
             "Synonyms": None,
             "parent_smiles": None,
             "parent_inchikey": None,
+            "parent_status": None,
+            "parent_fragments": None,
             "foundby": foundby,
             "source": None,
             "source_details": {},
@@ -1890,6 +1852,7 @@ class Search:
             "source_match_scores": {},
             "hit_rank": 0,
             "n_source_support": 0,
+            "parent_support": 0,
             "opsin_smiles": None,
             "structure_status": "none",
             "identity_consistent": None,
@@ -2918,11 +2881,22 @@ class Search:
 
         # ChEMBL, then the online services, fill only what the others left.
         fill_order = [k for k in self._SOURCE_KEYS if k != "chembl"] + ["chembl"] + self._ONLINE_KEYS
-        # For a structure query, a source whose structure is not the one asked for
-        # (0.8% of CompTox's contradict their own InChIKey) fills only gaps too.
-        fill_order.sort(
-            key=lambda k: _is_another_form(per_source.get(k), base_template.get("_query_inchikey"))
+        # So does a source with another form than the one to return: the form asked
+        # for in a structure query (0.8% of CompTox's structures contradict their
+        # own InChIKey), the one the sources support otherwise.
+        form = base_template.get("_query_inchikey") or _form_to_return(
+            [per_source[k] for k in fill_order if k in independent]
         )
+        # A record found through another source's answer is looked up for every
+        # form; the one for this form is taken.
+        for key, cand in per_source.items():
+            if cand.get("derived_from") and _is_another_form(cand, form):
+                per_source[key] = next(
+                    (m for m in members
+                     if m.get("_source_key") == key and not _is_another_form(m, form)),
+                    cand,
+                )
+        fill_order.sort(key=lambda k: _is_another_form(per_source.get(k), form))
         applied: List[Dict[str, Any]] = []
         for source_key in fill_order:
             candidate = per_source.get(source_key)
@@ -2966,7 +2940,7 @@ class Search:
             (m.get("query_match_score", 0.0) for m in members), default=0.0
         )
         fuzzy_score = cluster_query_score if cluster_method == "fuzzy_name" else None
-        result["n_source_support"] = len(independent)
+        result["n_source_support"] = result["parent_support"] = len(independent)
         result["confidence"] = self._compute_confidence(
             cluster_method,
             match_score,
@@ -2978,14 +2952,14 @@ class Search:
             result["confidence"] = round(result["confidence"] * _NO_STRUCTURE_FACTOR, 4)
         result["opsin_smiles"] = opsin_smiles
 
-        # Salt stripping
         if self.strip_salts and not is_missing(result.get("SMILES")):
-            parent = strip_salts(result["SMILES"], self.salt_smarts or None)
-            canonical = result.get("canonical_smiles")
-            if not is_missing(parent) and parent != canonical:
-                result["parent_smiles"] = parent
-                parent_norm = normalize_structure(parent)
-                result["parent_inchikey"] = parent_norm["inchikey"]
+            parent = parent_structure(result["SMILES"], self.salt_smarts)
+            result["parent_status"] = parent.status
+            if parent.status == "found":
+                result["parent_smiles"] = parent.smiles
+                result["parent_inchikey"] = normalize_structure(parent.smiles)["inchikey"]
+            elif parent.status == "ambiguous":
+                result["parent_fragments"] = list(parent.fragments)
 
         # Transient ranking metadata (dropped before DataFrame assembly).
         result["_independent_sources"] = [
@@ -3362,52 +3336,54 @@ def _rank_hits(hits: List[Dict[str, Any]]) -> None:
     )
 
 
-def _parent_skeleton(canonical_smiles: Optional[str]) -> Optional[str]:
-    """The InChIKey skeleton of a structure's neutral, canonical-tautomer parent.
+def _parent_keys(hit: Dict[str, Any]) -> FrozenSet[str]:
+    """What a result is compared with others on, computed once per result.
 
-    What two clusters are compared on to decide whether they are different
-    compounds: a salt, a solvate, a charge state, a stereoisomer or a
-    tautomer of one compound has the same parent skeleton.  The standard
-    InChI already merges mobile ring hydrogens, but not keto/enol or
-    azo/hydrazone forms, and CompTox and PubChem often store different ones:
-    of 500 random CompTox CAS numbers, 6 of the 8 that looked contested were
-    one compound drawn as two tautomers.  RDKit's tautomer canonicaliser is
-    slow on large molecules, so this is computed only for queries that
-    returned more than one compound.
+    The [`parent_keys`][provesid.parents.parent_keys] of its structure, or the
+    skeleton of its InChIKey when it has none.
+    """
+    if "_parent_keys" not in hit:
+        keys = parent_keys(hit.get("canonical_smiles"))
+        inchikey = hit.get("InChIKey")
+        if not keys and not is_missing(inchikey):
+            keys = frozenset([str(inchikey)[:14]])
+        hit["_parent_keys"] = keys
+    return hit["_parent_keys"]
+
+
+def _answers_as_well(hit: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    """Whether ``other`` is as much an answer to the query as ``hit`` is.
+
+    It is when both were found by an exact identifier match, and ``other`` is
+    the best answer of an independent source (not a lower-ranked alternative,
+    and not a record found through another source's answer) and matches the
+    query at least as well as ``hit`` does (a name search's top row that is
+    not called by the name contests nothing).
 
     Args:
-        canonical_smiles: The structure, or None.
+        hit: One cluster's result.
+        other: Another cluster's result for the same query.
 
     Returns:
-        The 14-character skeleton, or None without a readable structure.
+        True when ``other`` counts for or against ``hit``.
     """
-    if is_missing(canonical_smiles):
-        return None
-    parent_smiles = strip_salts(canonical_smiles) or canonical_smiles
-    mol = Chem.MolFromSmiles(parent_smiles) if RDKIT_AVAILABLE else None
-    if mol is None:
-        return None
-    try:
-        with rdBase.BlockLogs():
-            mol = rdMolStandardize.Uncharger().uncharge(mol)
-            mol = rdMolStandardize.TautomerEnumerator().Canonicalize(mol)
-            inchikey = Chem.MolToInchiKey(mol)
-    except Exception:
-        inchikey = normalize_structure(parent_smiles)["inchikey"]
-    return inchikey[:14] if inchikey else None
+    return (
+        other is not hit
+        and hit.get("match_method") in _EXACT_METHODS
+        and other.get("match_method") in _EXACT_METHODS
+        and other["_someones_first_answer"]
+        and other["_cluster_query_score"] >= hit["_cluster_query_score"]
+        and bool(other["_independent_sources"])
+    )
 
 
 def _disputes(hit: Dict[str, Any], other: Dict[str, Any]) -> bool:
     """Whether ``other`` contradicts ``hit`` as the compound the query names.
 
-    It does when both were found by an exact identifier match, ``other`` is
-    the best answer of an independent source (not a lower-ranked
-    alternative, and not a record found through another source's answer)
-    and matches the query at least as well as ``hit`` does (a name search's
-    top row that is not called by the name contests nothing), and the two
-    are different compounds: their parent skeletons differ (see
-    `_parent_skeleton`; the InChIKey skeleton stands in when there is no
-    structure).
+    It does when it answers the query as well (see `_answers_as_well`) with a
+    different compound: not a salt, solvate, charge state, stereoisomer,
+    tautomer or, for a sugar, the ring or chain form of this one (see
+    [`parent_keys`][provesid.parents.parent_keys]).
 
     Args:
         hit: One cluster's result.
@@ -3416,57 +3392,53 @@ def _disputes(hit: Dict[str, Any], other: Dict[str, Any]) -> bool:
     Returns:
         True when the two are rival answers.
     """
-    def skeleton(h: Dict[str, Any]) -> Optional[str]:
-        if "_parent_skeleton" not in h:
-            h["_parent_skeleton"] = _parent_skeleton(h.get("canonical_smiles"))
-        inchikey = h.get("InChIKey")
-        return h["_parent_skeleton"] or (str(inchikey)[:14] if not is_missing(inchikey) else None)
-
-    mine, theirs = skeleton(hit), skeleton(other)
     return (
-        hit.get("match_method") in _EXACT_METHODS
-        and other.get("match_method") in _EXACT_METHODS
-        and other["_someones_first_answer"]
-        and other["_cluster_query_score"] >= hit["_cluster_query_score"]
-        and bool(other["_independent_sources"])
-        and mine is not None
-        and theirs is not None
-        and mine != theirs
+        _answers_as_well(hit, other)
+        and bool(_parent_keys(hit) and _parent_keys(other))
+        and not same_parent(_parent_keys(hit), _parent_keys(other))
     )
 
 
 def _mark_conflicts(hits: List[Dict[str, Any]]) -> None:
-    """Fill the conflict columns of ranked cluster results, in place.
+    """Fill the conflict columns and ``parent_support`` of ranked results, in place.
 
-    Each result's rival is the best-ranked other result that disputes it
-    (see `_disputes`).  A result with a rival is flagged ``conflict`` and
-    its confidence multiplied by its share of the independent sources
-    behind the two, ``own / (own + rival's)``: a one-against-one split
-    halves it, three against one keeps three quarters.  The penalty is the
-    point --- the support factor punishes a lone source, but before this a
-    *contested* answer read the same as an unopposed one, and cefquinome's
-    CAS resolved to a wrong CompTox record at 0.765 with no sign that
-    PubChem said otherwise.
+    A result that others dispute (see `_disputes`) is flagged ``conflict`` and
+    its confidence multiplied by its share of the independent sources behind
+    it and them, ``own / (own + theirs)``: a one-against-one split halves it,
+    three against one keeps three quarters, and three sources that name three
+    compounds leave a third each.  The penalty is the point --- the support
+    factor punishes a lone source, but before this a *contested* answer read
+    the same as an unopposed one, and cefquinome's CAS resolved to a wrong
+    CompTox record at 0.765 with no sign that PubChem said otherwise.
 
-    ``runner_up_*`` describe the rival, or the best other result when there
-    is none, with the confidence it has after its own penalty.
+    ``runner_up_*`` describe the best-ranked rival, or the best other result
+    when there is none, with the confidence it has after its own penalty.
+
+    ``parent_support`` counts the sources behind the result and behind those
+    others that are another form of the same parent, such as its free acid.
 
     Args:
         hits: Results ranked by `_rank_hits`; re-rank after this.
     """
-    rivals = [
-        next((other for other in hits if other is not hit and _disputes(hit, other)), None)
-        for hit in hits
-    ]
-    for hit, rival in zip(hits, rivals):
+    rivals = [[other for other in hits if _disputes(hit, other)] for hit in hits]
+    for hit, disputing in zip(hits, rivals):
         hit["n_clusters"] = len(hits)
-        hit["conflict"] = rival is not None
-        if rival is not None:
+        hit["conflict"] = bool(disputing)
+        if disputing:
             own = max(1, len(hit["_independent_sources"]))
-            theirs = max(1, len(rival["_independent_sources"]))
+            theirs = len({name for other in disputing for name in other["_independent_sources"]})
             hit["confidence"] = round(hit["confidence"] * own / (own + theirs), 4)
-    for hit, rival in zip(hits, rivals):
-        shown = rival or next((other for other in hits if other is not hit), None)
+
+        same = [
+            other for other in hits
+            if _answers_as_well(hit, other) and _parent_keys(hit)
+            and _parent_keys(hit) == _parent_keys(other)
+        ]
+        hit["parent_support"] = len(
+            {name for h in [hit, *same] for name in h["_independent_sources"]} - {"OPSIN"}
+        )
+    for hit, disputing in zip(hits, rivals):
+        shown = next(iter(disputing), None) or next((o for o in hits if o is not hit), None)
         if shown is not None:
             hit["runner_up_inchikey"] = shown.get("InChIKey")
             hit["runner_up_sources"] = list(shown["_independent_sources"])
@@ -3692,8 +3664,9 @@ def _best_supported_entries(hits: Hits) -> Hits:
     so ChEBI's racemate is the entry to compare with them.  Forms are compared
     exactly, stereochemistry included.
 
-    An entry is not given up for one that only lacks the geometry of a double
-    bond: ChEBI's (Z) methazolamide stays, although the others draw it flat.
+    When another entry only adds the geometry of double bonds to that one, it
+    is used instead: ChEBI's (Z) methazolamide, although the others draw it
+    flat.  See `_with_known_double_bonds`.
 
     Args:
         hits: Source key -> candidates for one registry number.
@@ -3715,10 +3688,67 @@ def _best_supported_entries(hits: Hits) -> Hits:
             continue
         # max() keeps the first of equals, which is the source's own order.
         chosen = max(cands, key=lambda c: others.count(exact_form(c)[0] or ""))
-        if adds_only_double_bonds(exact_form(cands[0]), exact_form(chosen)):
-            chosen = cands[0]
-        best[key] = [chosen]
+        best[key] = [_with_known_double_bonds(chosen, cands)]
     return best
+
+
+def _with_known_double_bonds(
+    chosen: Dict[str, Any], candidates: List[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """The candidate that is ``chosen`` plus the geometry of its double bonds.
+
+    A registry number given to a compound drawn without its geometry still
+    means that compound, so the geometry is worth having.  A stereocentre is
+    different: a racemate's number must not turn into one enantiomer.
+
+    Args:
+        chosen: The candidate to improve on.
+        candidates: Those to choose from.
+
+    Returns:
+        The first candidate with that form; ``chosen`` when there is none, or
+        when there are several forms, such as *cis* and *trans*.
+    """
+    specific: Dict[Optional[str], Dict[str, Any]] = {}
+    for cand in candidates:
+        if adds_only_double_bonds(exact_form(cand), exact_form(chosen)):
+            specific.setdefault(exact_form(cand)[0], cand)
+    return next(iter(specific.values())) if len(specific) == 1 else chosen
+
+
+def _form_to_return(candidates: List[Dict[str, Any]]) -> Optional[str]:
+    """Which exact form of a compound a query by name or number returns.
+
+    The sources behind one row agree on the connectivity, not always on the
+    stereochemistry.  The form most of them give is returned, and the first
+    source's when several are given equally often.  When another only adds the
+    geometry of double bonds, that one is (see `_with_known_double_bonds`).
+
+    Not every number means one form, so the others are always listed in
+    ``stereo_alternatives``.
+
+    Args:
+        candidates: The independent candidates of one cluster, one per
+            source, in the order they fill a result.
+
+    Returns:
+        The InChIKey of the form, or None when no candidate has a structure.
+    """
+    # Votes come from every source; only a form with a structure can be returned.
+    votes = [exact_form(cand) for cand in candidates]
+    drawn = [cand for cand in candidates if not is_missing(cand.get("structure_inchikey"))]
+    if not drawn:
+        return None
+
+    def support(cand: Dict[str, Any]) -> int:
+        """How many sources give this form, whatever the tautomer or charge."""
+        return sum(
+            1 for vote in votes
+            if vote[0] is not None and compare_stereo(exact_form(cand), vote) == "agree"
+        )
+
+    # max() keeps the first of equals.
+    return exact_form(_with_known_double_bonds(max(drawn, key=support), drawn))[0]
 
 
 def _is_another_form(cand: Optional[Dict[str, Any]], inchikey: Optional[str]) -> bool:

@@ -53,6 +53,7 @@ nav:
   - API Reference:
     - Overview: api/index.md
     - Search: api/search.md
+    - Parents: api/parents.md
     - Datasets: api/datasets.md
     - Offline databases:
       - PubChemID: api/pubchem_id.md

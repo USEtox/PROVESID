@@ -463,7 +463,7 @@ REGRESSION_SET = [
     ("864070-44-0", {"C23H27ClO7"}, "B: empagliflozin"),
     ("69739-16-8", {"C20H20N6O7S4"}, "B: cefodizime"),
     ("82248-59-7", {"C17H21NO"}, "B: atomoxetine HCl"),
-    ("343306-79-6", {"C72H104O48S8"}, "B: sugammadex (the octa-anion), not lumacaftor"),
+    ("343306-79-6", {"C72H112O48S8"}, "B: sugammadex, not lumacaftor"),
     # PubChem holds eprinomectin B1b (C49); B1a is C50.
     ("123997-26-2", {"C50H75NO14", "C49H73NO14"}, "D: eprinomectin"),
     # Gentamicin C1, C1a or C2.
@@ -472,8 +472,8 @@ REGRESSION_SET = [
 
 
 def _parent_formula(smiles):
-    """Element counts of a structure's largest fragment once salts are stripped."""
-    from provesid.search import strip_salts
+    """Element counts of a structure once salts are stripped and charges removed."""
+    from provesid import strip_salts
     from provesid.tools import structure_formula
 
     return formula_element_counts(structure_formula(strip_salts(smiles)))

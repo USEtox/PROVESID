@@ -235,6 +235,54 @@ Search and its helpers, from step 4 of the same plan.
   `hit_rank` says which it was. A value that several rows share is searched
   once per stage.
 
+Parents and stereochemistry, from step 5 of the same plan. Of the 10,128 CAS
+numbers in the USEtox substance lists, 135 return another form or structure,
+and 8 are no longer a conflict.
+
+### Fixed
+
+- **`strip_salts` could return the counter-ion (S-11).** It kept the largest
+  fragment, so the parent of a pamoate or picrate was the acid: for 24 of 30
+  pamoates and embonates in CompTox, and 255 of 344 picrates. Barium tartrate
+  gave barium. ChEMBL's structure pipeline and salt list decide now, and the
+  acid is returned only where no other organic compound is there (2 and 8).
+  **Recompute stored `parent_smiles` and `parent_inchikey`.**
+- **`salt_smarts` and `extra_smarts` replaced the default salts (S-6).** They
+  add to them. Any SMARTS works, without brackets, and one that is not valid
+  raises `ValueError`; it was ignored.
+- **Two forms of one sugar were a conflict (S-7).** The databases draw glucose,
+  fructose, galactose, xylose, mannose and maltose as a ring or as a chain, and
+  the two are compared as one compound now. So are the drawings of a metal
+  complex as ions, and as metal and acid.
+- **Only the strongest rival lowered the confidence (S-7).** Three databases
+  with three answers leave a third each, not a half.
+- **A form that most databases contradict could be returned (S-2).** For a
+  query by CAS number, name or DTXSID it is the one most of them give, with the
+  geometry of its double bonds when any knows it. A racemate's number no longer
+  returns one enantiomer because ChEBI holds that one. The name and identifiers
+  come from the sources with that form. SMILES, InChI and InChIKey queries are
+  unchanged.
+
+### Added
+
+- `parent_status` and `parent_fragments` in the output of `Search`: whether a
+  parent was found, and what it could be when it is ambiguous, as for
+  ethanolamine oleate.
+- `parent_support`: the independent databases with any form of the same parent.
+  A sodium salt in two databases and its free acid in a third give
+  `n_source_support = 2` and `parent_support = 3`. The confidence and
+  `min_source_support` do not use it.
+- `parent_structure`, `Parent` and `PARENT_STATUSES`, and the module
+  `provesid.parents`.
+
+### Changed
+
+- The parent is neutral: sodium acetate gives `CC(=O)O`, not `CC(=O)[O-]`.
+- `strip_salts` returns None when there is no single parent: for a mixture of
+  organic compounds, most metal compounds and inorganic ones. It is imported
+  from `provesid` or `provesid.parents`, not from `provesid.search`.
+- `polars` is no longer a dependency. It was never used.
+
 Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 

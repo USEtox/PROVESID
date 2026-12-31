@@ -965,11 +965,15 @@ def adds_only_double_bonds(specific: Tuple[Optional[str], Optional[str]],
         return False
 
     def without_bonds(inchi: str) -> Tuple[str, int]:
-        """The InChI without its /b layer, and how many bonds that defines."""
+        """The InChI without its /b layer, and how many bonds that defines.
+
+        In the layer, ``18-17+`` is one bond; a comma separates bonds, and a
+        semicolon the components of a salt.
+        """
         layer = re.search(r"/b[^/]*", inchi)
         if layer is None:
             return inchi, 0
-        return inchi.replace(layer.group(), "", 1), len(re.findall(r"[+-](?=,|$)", layer.group()))
+        return inchi.replace(layer.group(), "", 1), len(re.findall(r"[+-](?=[,;]|$)", layer.group()))
 
     specific_rest, specific_bonds = without_bonds(specific[1])
     general_rest, general_bonds = without_bonds(general[1])

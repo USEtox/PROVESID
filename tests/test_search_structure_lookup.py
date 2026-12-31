@@ -217,6 +217,7 @@ class TestCompareStereo:
     @pytest.mark.parametrize("specific, general, expected", [
         ("C/C=C/C", "CC=CC", True),
         ("C/C=C/C/C=C/C", "C/C=C/CC=CC", True),
+        ("[Na+].[O-]C(=O)/C=C/C", "[Na+].[O-]C(=O)C=CC", True),    # the layer ends in ";"
         ("CC=CC", "C/C=C/C", False),
         ("C/C=C/C", "C/C=C\\C", False),
         ("C[C@H](O)/C=C/C", "CC(O)C=CC", False),

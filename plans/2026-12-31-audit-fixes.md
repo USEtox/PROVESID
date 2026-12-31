@@ -3,7 +3,7 @@
 **Date:** 2026-12-31
 **Author:** Ali A Eftekhari + Claude Code
 **Source:** `opus_audit.md` (revision 3)
-**Status:** In progress. Steps 0 to 5 done 2026-12-31, except decision 3, which waits for the maintainer; step 6 is next
+**Status:** In progress. Steps 0 to 5 done 2026-12-31; step 6 is next
 
 IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommendations are taken as decided.
 
@@ -28,13 +28,14 @@ IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommend
    - O-1 to O-4, Z-1, Z-2, D-2, T-1 (exact class names), S-5, S-8 and S-9.
    - S-3: remove the Tanimoto fallback from code, `recall` preset and docs.
    - O-1 changes PubChem SMILES and SDF requests from GET to POST; the returned data stays the same.
-5. **Parents and stereo policy** (done, except decision 3)
+5. **Parents and stereo policy** (done)
    - S-11 and S-6: `chembl-structure-pipeline` with ambiguous parents reported; drop `polars`. Then S-7 and `parent_support`.
    - S-2 step 3: return the form set by decision 2.
    - **Stop for you:** I report how many USEtox and EXProves compounds decision 3 would affect before contradictory stereochemistry sets `conflict=True`.
-   - Reported 2026-12-31 (CAS queries; the compounds are in `plans/2026-12-31-stereo-conflicts.csv`):
-     - USEtox lists of 2026-11-20: 64 of 10,128 CAS numbers are contradictory, none a conflict yet. In 33 two sources agree on the returned form; `strict` would refuse the other 31.
-     - EXProves 0.3.0: 304 of 64,654, 2 of them a conflict already. In 137 two sources agree; `strict` would newly refuse 165.
+   - Reported and approved 2026-12-31, then switched on. Measured afterwards on CAS queries; the compounds are in `plans/2026-12-31-stereo-conflicts.csv`:
+     - USEtox lists of 2026-11-20: 62 of 10,128 CAS numbers are flagged, and `strict` refuses 29 of them.
+     - EXProves 0.3.0: 297 of 64,654 are flagged, and `strict` refuses 161, 2 of which were a conflict already.
+     - The report said 64 and 304. The other 9 numbers were wrongly `contradictory`: one form only lacked the stereochemistry, drawn as another tautomer.
 6. **Infrastructure:** I-1 to I-3, including downloads, retries, read-only systems and test markers.
    - Also: `http.py` paces requests by the wall clock (`time.time()`), and so do its tests. Where that clock jumps, as under WSL, pacing is wrong and two tests fail at random. Use `time.monotonic()`.
 

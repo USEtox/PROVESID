@@ -531,7 +531,7 @@ Neon's comparison was not rechecked. Its main advice still fits the evidence her
 |---|---|
 | 1. Standardisation library | `chembl-structure-pipeline`, with the rule in S-11 |
 | 2. One form more specific | Double bonds only: the specific form. Stereocentres: the majority form, with the specific one listed. Both marked `incomplete`. InChIKey and SMILES queries return the form given |
-| 3. Contradictory stereochemistry | `conflict=True` for `contradictory` only, after the effect on USEtox and EXProves is reported |
+| 3. Contradictory stereochemistry | `conflict=True` for `contradictory` only, after the effect on USEtox and EXProves is reported. **Reported and switched on 2026-12-31**: 62 of 10,128 USEtox and 297 of 64,654 EXProves CAS numbers are flagged, and `strict` refuses 29 and 161 of them |
 | 4. Salt and free acid | Separate `parent_support`, after S-11 |
 | 5. Tanimoto search | Remove |
 | 6. Chebifier cache | Keep a small one, with the T-2 changes |

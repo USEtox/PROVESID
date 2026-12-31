@@ -917,6 +917,10 @@ def compare_stereo(left: Tuple[Optional[str], Optional[str]],
             return "contradictory"
         if left_main == right_main:
             return "agree"
+        # A form without stereochemistry contradicts none. Settled here, since
+        # RDKit can read the InChIs of two drawings as different tautomers.
+        if not all(re.search(r"/[bt]", main) for main in (left_main, right_main)):
+            return "incomplete"
         if RDKIT_AVAILABLE and Chem is not None:
             with rdBase.BlockLogs():
                 left_mol, right_mol = Chem.MolFromInchi(left_main), Chem.MolFromInchi(right_main)

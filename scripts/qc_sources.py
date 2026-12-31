@@ -18,7 +18,8 @@ whose counts can go into the CHANGELOG with the dataset bump:
     CAS numbers the source gives to more than one InChIKey skeleton.
 ``cross_source_conflicts.csv``
     For a random sample of CompTox CAS numbers, the ``Search`` rows where
-    independent sources return different compounds (``conflict``).
+    independent sources return different compounds or contradictory
+    stereochemistry (``conflict``).
 ``summary.json``
     The counts, per source and check.
 
@@ -278,7 +279,7 @@ def cross_source_conflicts(n: int, seed: int) -> Dict[str, Any]:
     conflicts = frame[frame["conflict"].fillna(False).astype(bool)]
     columns = ["query", "name", "InChIKey", "source", "n_source_support", "confidence",
                "runner_up_inchikey", "runner_up_sources", "runner_up_confidence",
-               "structure_status", "identity_consistent"]
+               "stereo_agreement", "stereo_alternatives", "structure_status", "identity_consistent"]
     counts = {
         "sampled": len(frame),
         "conflict": int(len(conflicts)),

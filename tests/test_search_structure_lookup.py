@@ -48,6 +48,12 @@ class Chebi:
     def search_by_cas(self, cas):
         return [r for r in self.rows if cas in r.get("CAS Registry Numbers", "").split(";")]
 
+    def search_by_name(self, name, exact=True):
+        return [r for r in self.rows if name == r["ChEBI NAME"] or not exact and name in r["ChEBI NAME"]]
+
+    def search_by_synonym(self, name, exact=True):
+        return []
+
 
 class CompTox:
     def __init__(self, *rows):
@@ -71,6 +77,10 @@ class CompTox:
     def get_by_dtxsid(self, dtxsid):
         return self._first("DTXSID", dtxsid)
 
+    def search_by_name(self, name, exact=True, limit=None):
+        names = [(r["PREFERRED_NAME"], r) for r in self.rows]
+        return [r for known, r in names if name == known or not exact and name in known]
+
 
 class PubChem:
     def __init__(self, *rows):
@@ -87,6 +97,9 @@ class PubChem:
 
     def get_by_cas(self, cas):
         return next((r for r in self.rows if cas in r["cas_numbers"]), None)
+
+    def search_by_name(self, name, exact=True, limit=None):
+        return []
 
 
 def chebi_row(name, smiles, cas="", molfile="", inchikey=None):
@@ -202,6 +215,9 @@ class TestCompareStereo:
         # Each states a centre the other leaves out, and neither contains the other.
         ("C[C@H](O)C(O)CC", "CC(O)[C@H](O)CC", "contradictory"),
         ("CCO", "[13CH3]CO", "contradictory"),
+        # Alloxydim sodium: the two drawings are read back as different tautomers.
+        (r"[Na+].CCC\C(=N/OCC=C)[C-]1C(=O)CC(C)(C)C(C(=O)OC)C1=O",
+         "CCCC(=NOCC=C)[C-]1C(=O)CC(C(C1=O)C(=O)OC)(C)C.[Na+]", "incomplete"),
     ])
     def test_pairs(self, left, right, expected):
         forms = [exact_form(make_candidate("x", smiles=s)) for s in (left, right)]
@@ -249,7 +265,7 @@ class TestStereoColumns:
         assert row["stereo_agreement"] == expected
         assert row["stereo_alternatives"] == {key_of(other): ["CompTox"]}
         assert row["InChIKey"] == key_of(self.LEFT)
-        assert not row["conflict"]    # until decision 3 is switched on
+        assert row["conflict"] == (expected == "contradictory")
 
     def test_one_source_has_nothing_to_agree_with(self, ask):
         row = ask("cas", self.CAS, chebi=[chebi_row("lactic acid", self.LEFT, self.CAS)])

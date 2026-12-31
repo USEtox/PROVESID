@@ -70,13 +70,15 @@ print(refused[["query", "name", "conflict", "n_clusters"]].to_string(index=False
 # ── Stereochemistry ───────────────────────────────────────────────────────────
 print("\nStereochemistry the databases do not agree on:\n")
 with Search("cas", show_progress=False) as search:
-    stereo = search.search(["90-64-2", "17199-29-0", "507-70-0"])
-print(stereo[["query", "name", "InChIKey", "stereo_agreement",
+    stereo = search.search(["90-64-2", "17199-29-0", "507-70-0", "137862-53-4", "76738-62-0"])
+print(stereo[["query", "name", "InChIKey", "stereo_agreement", "conflict",
               "stereo_alternatives"]].to_string(index=False))
 print(
     "\n'incomplete' means one database only leaves out what another states,\n"
-    "'contradictory' that two state different things.  The row holds one form;\n"
-    "stereo_alternatives lists the others.\n"
+    "'contradictory' that two state different things, which is a conflict.  The\n"
+    "row holds one form; stereo_alternatives lists the others.  The strict preset\n"
+    "returns a contradictory row only when two databases give the same form:\n"
+    "valsartan (137862-53-4), but not paclobutrazol (76738-62-0).\n"
 )
 
 # ── 3. A DTXSID query is checked the same way ─────────────────────────────────

@@ -143,7 +143,7 @@ sent. How the requests are paced and retried is described in
 | `stereo_agreement` | whether those databases give the same stereochemistry: `agree`, `incomplete`, `contradictory`, or None with fewer than two to compare; see [Stereochemistry](#stereochemistry) |
 | `stereo_alternatives` | the other forms, as InChIKey → sources, when they do not agree |
 | `n_clusters` | how many distinct compounds the sources returned for the query |
-| `conflict` | an independent source's best answer is a different compound; see [Conflicts](#conflicts) |
+| `conflict` | independent sources disagree on the compound, or contradict each other's stereochemistry; see [Conflicts](#conflicts) |
 | `runner_up_inchikey`, `runner_up_sources`, `runner_up_confidence` | the compound this row competed with |
 
 With `n_hits` above 1 (or `"all"`) a query can have several rows, one per
@@ -235,7 +235,8 @@ df[["name", "InChIKey", "stereo_agreement", "stereo_alternatives"]]
 
 The row holds one form, and `stereo_alternatives` the others with their
 sources. Check it before using a structure for anything that depends on
-stereochemistry. It does not change the confidence or set `conflict`.
+stereochemistry. `contradictory` sets [`conflict`](#conflicts); `incomplete`
+does not. Neither lowers the confidence by itself.
 
 Which form a query by CAS number, name or DTXSID returns:
 
@@ -315,10 +316,23 @@ multiplied by its share of the independent databases behind it and every
 answer that disputes it: a one-against-one split halves it, two against one
 keeps two thirds, and three databases with three answers leave a third each.
 
+`contradictory` [stereochemistry](#stereochemistry) is a conflict too: the
+databases agree on the compound, not on which stereoisomer or isotopic form
+the number or name means. The confidence is not multiplied then, and the rival
+forms are in `stereo_alternatives`, not in `runner_up_*`. To tell the two kinds
+apart, look at `stereo_agreement`. Two exceptions: a SMILES, InChI or InChIKey
+query says which form it means, so a row with that form is no conflict; and a
+fuzzy match to the other enantiomer disputes nothing.
+
 `on_conflict="refuse"`, part of the `"strict"` preset, returns a no-match row
 with `conflict=True` instead of choosing. That costs answers the majority gets
 right — tirapazamine's CAS number, where ChEBI and PubChem agree and CompTox
-has the wrong formula — in exchange for never returning a disputed structure.
+has the wrong formula — in exchange for never returning a disputed compound.
+When only the stereochemistry is disputed, a form that at least two databases
+give is returned, with `conflict=True`: valsartan (`137862-53-4`) is, and
+paclobutrazol (`76738-62-0`), with one enantiomer in CompTox and the other in
+PubChem, is not. Of 10,128 USEtox CAS numbers, 62 are contradictory and 29 of
+these are refused.
 
 ## Validating hits against your own data
 

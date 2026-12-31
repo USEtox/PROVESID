@@ -262,6 +262,9 @@ and 8 are no longer a conflict.
   returns one enantiomer because ChEBI holds that one. The name and identifiers
   come from the sources with that form. SMILES, InChI and InChIKey queries are
   unchanged.
+- **A form without stereochemistry could count as `contradictory`.** It
+  happened when the databases drew different tautomers. It is `incomplete`, and
+  the geometry of a double bond is then returned.
 
 ### Added
 
@@ -277,6 +280,12 @@ and 8 are no longer a conflict.
 
 ### Changed
 
+- **Contradictory stereochemistry sets `conflict=True` (S-2).** The structure
+  and confidence stay as they were. `on_conflict="refuse"`, and so
+  `preset="strict"`, returns such a row only when at least two databases give
+  its exact form: of 10,128 USEtox CAS numbers, 62 are flagged and 29 refused.
+  `incomplete` is no conflict, and neither is a structure query answered with
+  the form it asked for.
 - The parent is neutral: sodium acetate gives `CC(=O)O`, not `CC(=O)[O-]`.
 - `strip_salts` returns None when there is no single parent: for a mixture of
   organic compounds, most metal compounds and inorganic ones. It is imported

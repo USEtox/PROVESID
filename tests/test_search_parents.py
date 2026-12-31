@@ -169,10 +169,69 @@ class TestFormReturned:
                   pubchem=[pubchem_row("b", self.FLAT, CAS, **flat_with_s_key)])
         assert row["InChIKey"] == key_of(self.S_FORM)
 
-    def test_contradiction_is_reported_and_no_conflict_yet(self, ask):
-        """Decision 3 is switched on once its effect has been reported."""
-        row = three(ask, "O[C@H](C(=O)O)c1ccccc1", "O[C@@H](C(=O)O)c1ccccc1")
-        assert row["stereo_agreement"] == "contradictory" and not row["conflict"]
+
+class TestContradictoryStereochemistry:
+    """Decision 3: it is a conflict, and ``strict`` wants two sources for one form."""
+
+    S_FORM, R_FORM = "O[C@H](C(=O)O)c1ccccc1", "O[C@@H](C(=O)O)c1ccccc1"
+    FLAT = "OC(C(=O)O)c1ccccc1"
+
+    def test_it_is_a_conflict_with_the_confidence_unchanged(self, ask):
+        """It is that of a structure query, for which the same rows are no conflict."""
+        rows = dict(chebi=[chebi_row("a", self.S_FORM, CAS)],
+                    comptox=[comptox_row("b", self.R_FORM, CAS, inchikey=key_of(self.S_FORM))])
+        by_cas, by_key = ask("cas", CAS, **rows), ask("inchikey", key_of(self.S_FORM), **rows)
+        assert by_cas["stereo_agreement"] == by_key["stereo_agreement"] == "contradictory"
+        assert by_cas["conflict"] and not by_key["conflict"]
+        assert by_cas["InChIKey"] == key_of(self.S_FORM)
+        assert by_cas["confidence"] == pytest.approx(by_key["confidence"], rel=0.2)    # not halved
+
+    def test_the_rival_is_among_the_forms_not_a_runner_up(self, ask):
+        row = three(ask, self.S_FORM, self.R_FORM)
+        assert row["stereo_alternatives"] == {key_of(self.R_FORM): ["CompTox"]}
+        assert row["n_clusters"] == 1 and row["runner_up_inchikey"] is None
+
+    def test_less_detail_is_none(self, ask):
+        assert not three(ask, self.S_FORM, self.FLAT)["conflict"]
+        assert three(ask, self.S_FORM, self.FLAT, preset="strict")["InChIKey"] == key_of(self.S_FORM)
+
+    @pytest.mark.parametrize("third", [None, FLAT])
+    def test_strict_refuses_one_against_one(self, ask, third, caplog):
+        with caplog.at_level("INFO", logger="provesid"):
+            row = three(ask, self.S_FORM, self.R_FORM, third, preset="strict")
+        assert row["SMILES"] is None and row["conflict"]
+        assert "stereochemistry" in caplog.text
+
+    def test_strict_returns_the_form_two_sources_give(self, ask):
+        row = three(ask, self.S_FORM, self.R_FORM, self.R_FORM, preset="strict")
+        assert row["InChIKey"] == key_of(self.R_FORM) and row["conflict"]
+
+    def test_two_sources_for_a_form_do_not_excuse_another_compound(self, ask):
+        """The compound itself is disputed, so ``strict`` still refuses."""
+        row = ask("cas", CAS, preset="strict",
+                  chebi=[chebi_row("a", self.S_FORM, CAS)], comptox=[comptox_row("b", self.S_FORM, CAS)],
+                  pubchem=[pubchem_row("c", "CCO", CAS)])
+        assert row["SMILES"] is None and row["conflict"]
+
+    @pytest.mark.parametrize("kind", ["smiles", "inchikey"])
+    def test_a_structure_query_says_which_form_it_means(self, ask, kind):
+        """A source whose structure is not that of its own key disputes nothing."""
+        query = self.S_FORM if kind == "smiles" else key_of(self.S_FORM)
+        for preset in ("balanced", "strict"):
+            row = ask(kind, query, preset=preset,
+                      chebi=[chebi_row("(S)-mandelic acid", self.S_FORM, CAS)],
+                      comptox=[comptox_row("a", self.R_FORM, CAS, inchikey=key_of(self.S_FORM))])
+            assert row["InChIKey"] == key_of(self.S_FORM) and not row["conflict"]
+            assert row["stereo_agreement"] == "contradictory"
+
+    def test_a_fuzzy_match_disputes_nothing(self, ask):
+        """The names of enantiomers are alike: such hits are alternatives by design."""
+        options = dict(fuzzy=True, chebi=[chebi_row("(S)-mandelic acid", self.S_FORM, CAS)])
+        other = [comptox_row("(R)-mandelic acid", self.R_FORM, "611-71-2")]
+        row = ask("name", "(S)-mandelic acid", comptox=other, **options)
+        assert row["InChIKey"] == key_of(self.S_FORM) and not row["conflict"]
+        same_name = [comptox_row("(S)-mandelic acid", self.R_FORM, "611-71-2")]
+        assert ask("name", "(S)-mandelic acid", comptox=same_name, **options)["conflict"]
 
 
 # ── Installed databases ──────────────────────────────────────────────────────
@@ -213,6 +272,15 @@ def test_a_single_enantiomer_is_listed_beside_the_majority_form(by_cas):
     row = by_cas("119738-06-6")    # quizalofop-tefuryl; ChEBI has quizalofop-P-tefuryl
     assert "@" not in row["canonical_smiles"] and row["stereo_agreement"] == "incomplete"
     assert list(row["stereo_alternatives"].values()) == [["ChEBI"]]
+
+
+def test_a_contradiction_between_databases_is_a_conflict(by_cas):
+    row = by_cas("137862-53-4")    # valsartan; PubChem's record is the (R) form
+    assert row["conflict"] and row["stereo_agreement"] == "contradictory"
+    with Search("cas", preset="strict", show_progress=False) as strict:
+        kept, refused = (strict.search(cas).iloc[0] for cas in ("137862-53-4", "76738-62-0"))
+    assert kept["InChIKey"] == row["InChIKey"]    # ChEBI and CompTox agree
+    assert refused["SMILES"] is None and refused["conflict"]    # paclobutrazol: one each
 
 
 def test_the_parent_of_a_pamoate_is_the_drug(by_cas):

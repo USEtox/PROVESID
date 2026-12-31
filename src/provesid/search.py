@@ -194,8 +194,9 @@ _MAX_CAS_ENTRIES = 10
 
 ON_CONFLICT_POLICIES = frozenset(["pick", "refuse"])
 """What [`Search`][provesid.search.Search] does when independent sources
-return different compounds for one query: ``"pick"`` the best-supported one
-and flag the row, or ``"refuse"`` to return any of them."""
+disagree on the compound or its stereochemistry (``conflict``): ``"pick"`` the
+best-supported answer and flag the row, or ``"refuse"`` to return any, unless
+only the stereochemistry is disputed and two databases give the same form."""
 
 OUTPUT_COLUMNS: List[str] = [
     "query",
@@ -295,17 +296,25 @@ be used as it is:
 ``n_clusters``
     How many distinct compounds the sources returned for the query.
 ``conflict``
-    True when an independent source's best answer for the query is a
-    different compound --- not a salt, solvate or stereoisomer of this one.
-    The confidence of a contested row is multiplied by its share of the
-    independent sources behind it and every answer that disputes it, so a
-    one-against-one split scores half of what an unopposed answer would, and
-    three sources with three answers a third.
+    True when independent sources disagree on what the query names, in one of
+    two ways:
+
+    - The best answer of one is a different compound, not a salt, solvate or
+      stereoisomer of this one.  The confidence is multiplied by the row's
+      share of the independent sources behind it and every answer that
+      disputes it, so a one-against-one split scores half of what an
+      unopposed answer would, and three sources with three answers a third.
+    - They give this compound with ``contradictory`` stereochemistry.  The
+      confidence stays as it is; ``stereo_alternatives`` has the other forms.
+      A structure query says which form it means, so there this is no conflict
+      when the row has that form.
+
     ``preset="strict"`` (``on_conflict="refuse"``) returns no structure for
-    a conflicted query.
+    a conflicted query, unless only the stereochemistry is disputed and at
+    least two databases give the row's exact form.
 ``runner_up_inchikey``, ``runner_up_sources``, ``runner_up_confidence``
-    The compound the row competed with: the best conflicting one when
-    ``conflict`` is True, otherwise the best other one, if any.  For the top
+    The compound the row competed with: the best one that disputes it,
+    otherwise the best other one, if any.  For the top
     row that is the runner-up; for a lower row of ``n_hits="all"``, the
     winner.
 """
@@ -758,12 +767,15 @@ class Search:
                 through another source's answer (ChEMBL for a CAS number) is
                 not counted.
             on_conflict: *Preset.*  What to do when independent sources
-                return different compounds for the query (``conflict`` in
-                the output; see [`OUTPUT_COLUMNS`][provesid.search.OUTPUT_COLUMNS]).
+                return different compounds for the query, or contradictory
+                stereochemistry (``conflict`` in the output; see
+                [`OUTPUT_COLUMNS`][provesid.search.OUTPUT_COLUMNS]).
                 ``"pick"`` (balanced, recall) returns the best-supported one,
-                flagged and with its confidence lowered; ``"refuse"``
-                (strict) returns no structure for the query, a no-match row
-                with ``conflict=True``.
+                flagged, and with its confidence lowered when the compound is
+                disputed; ``"refuse"`` (strict) returns no structure for the
+                query, a no-match row with ``conflict=True``.  It still
+                returns a row of which only the stereochemistry is disputed
+                when at least two databases give that exact form.
             use_opsin: Enable PYOPSIN IUPAC-name → structure anchoring for name
                 queries.  Requires a Java runtime; falls back to plain name
                 matching (with a one-time warning) when unavailable.  Defaults
@@ -2705,7 +2717,7 @@ class Search:
             for h in hits
             if h["confidence"] >= min_confidence
             and h["n_source_support"] >= min_source_support
-            and not (h["conflict"] and self.on_conflict == "refuse")
+            and not (h["_unsettled"] and self.on_conflict == "refuse")
         ]
         if self.validate is not None:
             for h in filtered:
@@ -2728,7 +2740,8 @@ class Search:
             empty["conflict"] = any(h["conflict"] for h in hits)
             if empty["conflict"] and self.on_conflict == "refuse":
                 log.info(
-                    "%r: independent sources name different compounds (%s); "
+                    "%r: independent sources name different compounds, or contradict "
+                    "each other's stereochemistry (%s); "
                     "on_conflict='refuse' returns none of them.",
                     base_template.get("query"),
                     "; ".join(f"{h.get('name')} [{', '.join(h['_independent_sources'])}]"
@@ -2967,6 +2980,12 @@ class Search:
         ] + (["OPSIN"] if opsin_match else [])
         # Whether some independent source's (or OPSIN's) *best* answer is this
         # compound, rather than one of its lower-ranked alternatives.
+        result["_stereo_disputed"] = _stereo_disputed(
+            result, [per_source[key] for key in independent], base_template.get("_query_inchikey")
+        )
+        result["_form_support"] = sum(
+            exact_form(per_source[key])[0] == result["InChIKey"] for key in independent
+        )
         result["_someones_first_answer"] = any(
             m.get("_origin_rank", 0) == 0 and not m.get("derived_from") for m in members
         )
@@ -3402,6 +3421,9 @@ def _disputes(hit: Dict[str, Any], other: Dict[str, Any]) -> bool:
 def _mark_conflicts(hits: List[Dict[str, Any]]) -> None:
     """Fill the conflict columns and ``parent_support`` of ranked results, in place.
 
+    A result whose own sources contradict each other's stereochemistry (see
+    `_stereo_disputed`) is flagged ``conflict``, its confidence unchanged.
+
     A result that others dispute (see `_disputes`) is flagged ``conflict`` and
     its confidence multiplied by its share of the independent sources behind
     it and them, ``own / (own + theirs)``: a one-against-one split halves it,
@@ -3417,13 +3439,20 @@ def _mark_conflicts(hits: List[Dict[str, Any]]) -> None:
     ``parent_support`` counts the sources behind the result and behind those
     others that are another form of the same parent, such as its free acid.
 
+    ``_unsettled`` marks what ``on_conflict="refuse"`` leaves out: every
+    conflict except one over stereochemistry alone in which at least two
+    sources give the form of the result.
+
     Args:
         hits: Results ranked by `_rank_hits`; re-rank after this.
     """
     rivals = [[other for other in hits if _disputes(hit, other)] for hit in hits]
     for hit, disputing in zip(hits, rivals):
         hit["n_clusters"] = len(hits)
-        hit["conflict"] = bool(disputing)
+        hit["conflict"] = bool(disputing) or hit["_stereo_disputed"]
+        hit["_unsettled"] = bool(disputing) or (
+            hit["_stereo_disputed"] and hit["_form_support"] < 2
+        )
         if disputing:
             own = max(1, len(hit["_independent_sources"]))
             theirs = len({name for other in disputing for name in other["_independent_sources"]})
@@ -3847,6 +3876,29 @@ def _set_stereo_columns(result: Dict[str, Any], candidates: List[Dict[str, Any]]
         if inchikey is not None and inchikey != result["InChIKey"]:
             alternatives.setdefault(inchikey, []).append(str(cand.get("source")))
     result["stereo_alternatives"] = alternatives or None
+
+
+def _stereo_disputed(result: Dict[str, Any], candidates: List[Dict[str, Any]],
+                     query_inchikey: Optional[str]) -> bool:
+    """Whether the sources of a result dispute which stereo form the query names.
+
+    Only sources that found the query exactly are heard: enantiomers have
+    similar names, so a fuzzy match to the other one disputes nothing.
+
+    Args:
+        result: The result being built, with its stereo columns filled.
+        candidates: The independent candidates behind it, one per source.
+        query_inchikey: The InChIKey a structure query asks for, else None.
+            A result with that form is what was asked for, whatever a source
+            has stored under the same key.
+
+    Returns:
+        True when they give contradictory stereochemistry.
+    """
+    if result["stereo_agreement"] != "contradictory" or result["InChIKey"] == query_inchikey:
+        return False
+    exact = [cand for cand in candidates if cand.get("_match_method") in _EXACT_METHODS]
+    return stereo_agreement(exact) == "contradictory"
 
 
 def _has_structure_identity(cand: Dict[str, Any]) -> bool:

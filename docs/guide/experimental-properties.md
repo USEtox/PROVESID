@@ -117,8 +117,11 @@ on a single number.
 ## Property tables
 
 `get_property_table()` returns the parsed values as a DataFrame, one row per
-entry, with PubChem's reference numbers resolved to full citations in
-`FullReference`. In the table above, row 1 shows the range convention:
+value, with PubChem's reference numbers resolved to full citations in
+`FullReference`. `Reference` is the paper the depositor took the value from,
+where it names one. An entry can state several values, such as the low and the
+high odour threshold, or the retention indices measured on one kind of column
+(`Name` says which kind); each has its own row. In the table above, row 1 shows the range convention:
 `ExperimentalValue` is NaN because the entry states no single number, while
 `ValueMin`/`ValueMax` hold 138 and 140 and `ValueMinSI`/`ValueMaxSI` hold
 411.15 and 413.15.

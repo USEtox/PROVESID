@@ -142,6 +142,40 @@ first time, and 4,788 keep their number and change its unit or SI value.
   parser reads from each, and `scripts/review_parser_corpus.py`, which lists
   what a change to the parser does to them.
 
+The online clients, from step 4 of the same plan.
+
+### Fixed
+
+- **PubChem refused a SMILES with a double bond's geometry (O-1).** `C/C=C/C`
+  gave HTTP 400, and the four structure searches a server error, because
+  PubChem splits a URL at an encoded slash. A SMILES, InChI or SDF record is
+  now sent in the body of a POST request. The answers have the same form.
+- **OPSIN's web service answered about part of a name (O-2).**
+  `benzene/toluene` was toluene and `butan-2-one#x` was butan-2-one, both with
+  status `SUCCESS`. Names are encoded. One with a slash or a backslash, which
+  the service cannot take, is a `FAILURE` that says so; `PYOPSIN` can read it.
+- **A line break in a name shifted the results of `PYOPSIN` (O-3)**, so that
+  every later name got its neighbour's structure. A line break is read as a
+  space, and another number of results than names raises `OPSINError`.
+- **Two processes using `PYOPSIN` in one directory could read each other's
+  names**, since `py2opsin` writes them to a file with a fixed name. Each run
+  has its own file now, and needs no write access to the working directory.
+- **Only the first value of a PUG-View record was returned (O-4).** An odour
+  threshold lost its upper value, and a Kovats index all but one of its
+  measurements. Each value is an entry of its own now, in the property tables,
+  the annotation tables and `PropertyData`. All references are kept.
+- `PubChemView.get_property` encodes `&`, `#` and `%` in a heading.
+
+### Added
+
+- `Name` and `Reference` in `get_property_table()`, and `Name` in
+  `get_heading_annotations()`. For a Kovats index, `Name` is the kind of column.
+
+### Changed
+
+- `PropertyData.reference` holds every reference of the value, joined with `|`.
+- `PYOPSIN` methods return `[]` for an empty list, not `['']`.
+
 Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 

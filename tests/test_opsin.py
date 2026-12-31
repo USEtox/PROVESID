@@ -514,7 +514,7 @@ def test_pyopsin_list_gives_each_name_its_own_status(monkeypatch):
     answers = {"ethanol": "C(C)O", "notachemical12345": "", "benzene": "C1=CC=CC=C1"}
     monkeypatch.setattr(
         opsin_module, "py2opsin",
-        lambda names, output_format, jar_fpath: [answers[name] for name in names],
+        lambda names, output_format, jar_fpath, tmp_fpath: [answers[name] for name in names],
     )
 
     records = PYOPSIN().get_id_from_list(list(answers))
@@ -549,7 +549,7 @@ def test_pyopsin_list_gives_each_name_its_own_cml(monkeypatch):
     import provesid.opsin as opsin_module
     from provesid.opsin import PYOPSIN
 
-    def fake_py2opsin(names, output_format, jar_fpath):
+    def fake_py2opsin(names, output_format, jar_fpath, tmp_fpath):
         if output_format == "CML":
             lines = _opsin_cml_lines([names] if isinstance(names, str) else names)
             return "".join(lines) if isinstance(names, str) else lines

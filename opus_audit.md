@@ -398,19 +398,24 @@ Other parser errors, reproduced but not counted [run]:
 - **Location:** `pubchem.py:805-835`
 - `C/C=C/C` fails with HTTP 400 by GET and returns CID 62695 by POST. The method for InChI already uses POST. The error is raised rather than hidden, but the online fallback cannot resolve these compounds.
 - **Fix:** POST SMILES and SDF queries.
+- **Done 2026-12-31**, for the four structure searches too. By GET they failed with `PUGREST.ServerError`, which reads like an outage.
 
 ### O-2 [HIGH] OPSIN silently parses part of a name [run]
 - **Location:** `opsin.py:299`
 - Names are not URL-encoded. `benzene/toluene` returns **toluene**, and `butan-2-one#x` returns butan-2-one, both as `SUCCESS`.
 - **Fix:** `quote(name, safe="")`.
+- **Done 2026-12-31.** The service answers an encoded slash or backslash with HTTP 400, so such a name is reported as a failure without a request.
 
 ### O-3 [HIGH] A line break in a name shifts local OPSIN results [run]
 - **Location:** `opsin.py:595-630` (`PYOPSIN.get_id_from_list`)
 - For `["ethanol\nbenzene", "methane", "propane"]`, methane is given benzene's structure and propane is given methane's.
 - **Fix:** replace line breaks in names, and check that the number of results matches.
+- **Done 2026-12-31**, for every `PYOPSIN` method. A single name with a line break was wrong too: `ethanol\nbenzene` gave one molecule joined from both.
+- **Also found:** `py2opsin` writes the names to `py2opsin_temp_input.txt` in the working directory, so two processes there could read each other's. Each run now has its own file.
 
 ### O-4 [HIGH] PUG-View keeps only the first part of a value [read]
 - **Location:** `pubchemview.py:436-452`
+- **Done 2026-12-31.** For 16 common compounds, 48 of 1,180 records hold several values: Kovats retention indices, collision cross sections and odour thresholds. The annotation tables joined several numbers into one string, of which one was read; they give a row each now.
 - Later strings, numbers and references in a record are dropped. `get_property` also does not encode headings containing `&`, `#` or `%`.
 
 ### O-5 [MEDIUM] Other client findings

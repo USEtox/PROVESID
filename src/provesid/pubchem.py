@@ -54,6 +54,11 @@ A caller who does want to wait a throttle out raises it
 unattended bulk job.
 """
 
+STRUCTURE_NAMESPACES = ("smiles", "inchi", "sdf")
+"""The namespaces whose identifier is a structure written out. They are sent in
+a POST body, because a URL path cannot carry the ``/`` they contain.
+"""
+
 PROPERTY_CHUNK_SIZE = 200
 """Default number of CIDs per bulk property request. PubChem answers several
 hundred at a time without complaint, but a smaller chunk costs less to redo
@@ -747,17 +752,31 @@ class PubChemAPI:
 
         url = '/'.join(url_parts)
 
-        # Add query parameters
-        if options:
-            params = []
-            for key, value in options.items():
-                if isinstance(value, bool):
-                    value = str(value).lower()
-                params.append(f"{key}={quote(str(value))}")
-            if params:
-                url += '?' + '&'.join(params)
+        return url + self._query_string(options)
 
-        return url
+    @staticmethod
+    def _query_string(options: Dict[str, Any]) -> str:
+        """
+        The ``?key=value&...`` tail of a PUG-REST URL.
+
+        Args:
+            options: Search options. A bool is written ``true`` or ``false``.
+
+        Returns:
+            The query string with its ``?``, or ``""`` without options.
+
+        Examples:
+            >>> PubChemAPI._query_string({"MaxRecords": 5, "Stereo": True})
+            '?MaxRecords=5&Stereo=true'
+            >>> PubChemAPI._query_string({})
+            ''
+        """
+        params = []
+        for key, value in options.items():
+            if isinstance(value, bool):
+                value = str(value).lower()
+            params.append(f"{key}={quote(str(value))}")
+        return '?' + '&'.join(params) if params else ''
 
     def _parse_response(self, response: requests.Response, output_format: str = OutputFormat.JSON) -> Any:
         """
@@ -894,9 +913,8 @@ class PubChemAPI:
             >>> api.get_compounds_by_smiles("OCC")["id"]          # doctest: +SKIP
             {'id': {'cid': 702}}
         """
-        url = self._build_url(Domain.COMPOUND, CompoundDomainNamespace.SMILES, smiles,
-                             Operation.RECORD, output_format)
-        response = self._make_request(url)
+        response = self._post_structure(CompoundDomainNamespace.SMILES, smiles,
+                                        Operation.RECORD, output_format)
         result = self._parse_response(response, output_format)
 
         # For JSON format, automatically extract the compound data from the wrapper
@@ -1036,7 +1054,8 @@ class PubChemAPI:
 
     def _build_post_url(self, domain: str, namespace: str,
                         operation: Optional[str] = None,
-                        output_format: str = OutputFormat.JSON) -> str:
+                        output_format: str = OutputFormat.JSON,
+                        **options: Any) -> str:
         """
         Build a PUG-REST URL whose identifiers travel in the request body.
 
@@ -1050,6 +1069,7 @@ class PubChemAPI:
             namespace: Namespace within the domain (cid, name, smiles, ...).
             operation: Operation to perform, e.g. ``"property/MolecularWeight"``.
             output_format: Desired output format.
+            **options: Additional URL parameters.
 
         Returns:
             URL string with no identifier segment, for use with
@@ -1065,7 +1085,64 @@ class PubChemAPI:
             url_parts.append(operation)
         if output_format:
             url_parts.append(output_format)
-        return '/'.join(url_parts)
+        return '/'.join(url_parts) + self._query_string(options)
+
+    def _post_structure(self, namespace: str, structure: str, operation: str,
+                        output_format: str = OutputFormat.JSON,
+                        search: Optional[str] = None, **options: Any) -> requests.Response:
+        """
+        Ask the compound domain about a structure, sent in a POST body.
+
+        A SMILES with a double bond's geometry (``C/C=C/C``) and every InChI
+        hold ``/``. PubChem's front end turns ``%2F`` in a URL path back into a
+        separator, so the structure arrives cut off and is refused with
+        ``PUGREST.BadRequest``. A form field reaches it unchanged. An SDF
+        record is several lines long and has no URL form at all.
+
+        Args:
+            namespace: ``"smiles"``, ``"inchi"`` or ``"sdf"``, which is also
+                the name of the form field.
+            structure: The structure in that notation.
+            operation: Operation to perform, e.g. ``"cids"``.
+            output_format: Desired output format.
+            search: The [`FastSearch`][provesid.pubchem.FastSearch] to run,
+                or None to look the structure itself up.
+            **options: Additional URL parameters.
+
+        Returns:
+            The unparsed response, as `_make_request` returns it.
+        """
+        path = f"{search}/{namespace}" if search else namespace
+        url = self._build_post_url(Domain.COMPOUND, path, operation,
+                                   output_format, **options)
+        return self._make_request(url, method='POST', data={namespace: structure})
+
+    def _structure_search(self, search: str, query: Union[str, int], query_type: str,
+                          output_format: str, **options: Any) -> Any:
+        """
+        Run one of PubChem's fast structure searches and parse the answer.
+
+        Args:
+            search: The [`FastSearch`][provesid.pubchem.FastSearch] to run.
+            query: The query structure, or a CID.
+            query_type: What ``query`` is. ``"smiles"``, ``"inchi"`` and
+                ``"sdf"`` go in a POST body (see `_post_structure`); anything
+                else, a CID above all, goes in the URL, because PubChem does
+                not take a CID from the body here.
+            output_format: Desired output format.
+            **options: Search options.
+
+        Returns:
+            The parsed response.
+        """
+        if query_type in STRUCTURE_NAMESPACES:
+            response = self._post_structure(query_type, query, Operation.CIDS,
+                                            output_format, search=search, **options)
+        else:
+            url = self._build_url(Domain.COMPOUND, f"{search}/{query_type}", query,
+                                  Operation.CIDS, output_format, **options)
+            response = self._make_request(url)
+        return self._parse_response(response, output_format)
 
     def _get_property_rows(self, cids: List[Union[int, str]],
                            properties: List[str]) -> List[Dict[str, Any]]:
@@ -1390,9 +1467,8 @@ class PubChemAPI:
             >>> api.get_cids_by_smiles("CCO")                     # doctest: +SKIP
             [702]
         """
-        url = self._build_url(Domain.COMPOUND, CompoundDomainNamespace.SMILES, smiles,
-                             Operation.CIDS, output_format)
-        response = self._make_request(url)
+        response = self._post_structure(CompoundDomainNamespace.SMILES, smiles,
+                                        Operation.CIDS, output_format)
         parsed_response = self._parse_response(response, output_format)
 
         # Extract CID list from nested structure if JSON format
@@ -1448,10 +1524,7 @@ class PubChemAPI:
 
         An InChI is full of ``/`` characters, which a URL path cannot carry
         even percent-encoded: PubChem's front end decodes them back into path
-        separators and answers ``PUGREST.BadRequest``. PUG-REST's documented
-        form for the ``inchi`` namespace is therefore a POST with the InChI as
-        a form field, which is all this wrapper adds over the other
-        ``get_cids_by_*`` methods.
+        separators and answers ``PUGREST.BadRequest``.
 
         Args:
             inchi: A standard or non-standard InChI string, ``InChI=`` prefix
@@ -1471,10 +1544,8 @@ class PubChemAPI:
             ...     "/h2-5H,1H3,(H,11,12)")                          # doctest: +SKIP
             [2244]
         """
-        url = self._build_post_url(Domain.COMPOUND, CompoundDomainNamespace.INCHI,
-                                   Operation.CIDS, OutputFormat.JSON)
-        response = self._make_request(url, method='POST',
-                                      data={CompoundDomainNamespace.INCHI: inchi})
+        response = self._post_structure(CompoundDomainNamespace.INCHI, inchi,
+                                        Operation.CIDS)
         parsed_response = self._parse_response(response, OutputFormat.JSON)
         if isinstance(parsed_response, dict):
             if 'IdentifierList' in parsed_response:
@@ -1518,8 +1589,8 @@ class PubChemAPI:
         Perform substructure search
 
         Args:
-            query: Query structure (SMILES, CID, etc.)
-            query_type: Type of query (smiles, cid, etc.)
+            query: Query structure (SMILES, InChI, SDF text) or CID
+            query_type: What the query is: "smiles", "inchi", "sdf" or "cid"
             output_format: Desired output format
             **options: Search options (MatchIsotopes, MaxRecords, etc.)
 
@@ -1537,11 +1608,8 @@ class PubChemAPI:
             >>> api.substructure_search("2244", query_type="cid", MaxRecords=3)  # doctest: +SKIP
             {'IdentifierList': {'CID': [2244, 24666, 9905405]}}
         """
-        search_type = f"{FastSearch.FASTSUBSTRUCTURE}/{query_type}"
-        url = self._build_url(Domain.COMPOUND, search_type, query,
-                             Operation.CIDS, output_format, **options)
-        response = self._make_request(url)
-        return self._parse_response(response, output_format)
+        return self._structure_search(FastSearch.FASTSUBSTRUCTURE, query, query_type,
+                                      output_format, **options)
 
     def superstructure_search(self, query: str, query_type: str = "smiles",
                              output_format: str = OutputFormat.JSON, **options: Any) -> Any:
@@ -1549,8 +1617,8 @@ class PubChemAPI:
         Perform superstructure search
 
         Args:
-            query: Query structure (SMILES, CID, etc.)
-            query_type: Type of query (smiles, cid, etc.)
+            query: Query structure (SMILES, InChI, SDF text) or CID
+            query_type: What the query is: "smiles", "inchi", "sdf" or "cid"
             output_format: Desired output format
             **options: Search options
 
@@ -1567,11 +1635,8 @@ class PubChemAPI:
             ...                           MaxRecords=5)            # doctest: +SKIP
             {'IdentifierList': {'CID': [176, 243, 702, 887, 996]}}
         """
-        search_type = f"{FastSearch.FASTSUPERSTRUCTURE}/{query_type}"
-        url = self._build_url(Domain.COMPOUND, search_type, query,
-                             Operation.CIDS, output_format, **options)
-        response = self._make_request(url)
-        return self._parse_response(response, output_format)
+        return self._structure_search(FastSearch.FASTSUPERSTRUCTURE, query, query_type,
+                                      output_format, **options)
 
     def similarity_search(self, query: str, query_type: str = "smiles",
                          threshold: int = 90, output_format: str = OutputFormat.JSON,
@@ -1580,8 +1645,8 @@ class PubChemAPI:
         Perform 2D similarity search
 
         Args:
-            query: Query structure (SMILES, CID, etc.)
-            query_type: Type of query (smiles, cid, etc.)
+            query: Query structure (SMILES, InChI, SDF text) or CID
+            query_type: What the query is: "smiles", "inchi", "sdf" or "cid"
             threshold: Similarity threshold (0-100), as a Tanimoto score on
                 PubChem's 2D fingerprints
             output_format: Desired output format
@@ -1600,12 +1665,8 @@ class PubChemAPI:
             ...                       MaxRecords=3)                # doctest: +SKIP
             {'IdentifierList': {'CID': [2244, 5161, 68484]}}
         """
-        search_type = f"{FastSearch.FASTSIMILARITY_2D}/{query_type}"
-        url = self._build_url(Domain.COMPOUND, search_type, query,
-                             Operation.CIDS, output_format,
-                             Threshold=threshold, **options)
-        response = self._make_request(url)
-        return self._parse_response(response, output_format)
+        return self._structure_search(FastSearch.FASTSIMILARITY_2D, query, query_type,
+                                      output_format, Threshold=threshold, **options)
 
     def identity_search(self, query: str, query_type: str = "smiles",
                        identity_type: str = "same_stereo_isotope",
@@ -1614,8 +1675,8 @@ class PubChemAPI:
         Perform identity search
 
         Args:
-            query: Query structure (SMILES, CID, etc.)
-            query_type: Type of query (smiles, cid, etc.)
+            query: Query structure (SMILES, InChI, SDF text) or CID
+            query_type: What the query is: "smiles", "inchi", "sdf" or "cid"
             identity_type: Type of identity match: PubChem's
                 ``same_connectivity``, ``same_tautomer``, ``same_stereo``,
                 ``same_isotope``, ``same_stereo_isotope`` (default), or others
@@ -1634,12 +1695,8 @@ class PubChemAPI:
             >>> api.identity_search("CC(=O)OC1=CC=CC=C1C(=O)O")  # doctest: +SKIP
             {'IdentifierList': {'CID': [2244]}}
         """
-        search_type = f"{FastSearch.FASTIDENTITY}/{query_type}"
-        url = self._build_url(Domain.COMPOUND, search_type, query,
-                             Operation.CIDS, output_format,
-                             identity_type=identity_type, **options)
-        response = self._make_request(url)
-        return self._parse_response(response, output_format)
+        return self._structure_search(FastSearch.FASTIDENTITY, query, query_type,
+                                      output_format, identity_type=identity_type, **options)
 
     # Substance methods
     def get_substance_by_sid(self, sid: Union[int, str], output_format: str = OutputFormat.JSON) -> Any:

@@ -20,8 +20,13 @@ Examples:
 """
 
 import logging
+import os
 import re
+import tempfile
 import time
+from typing import List, Union
+from urllib.parse import quote
+
 import requests
 from .http import (
     HTTPClient,
@@ -43,13 +48,37 @@ clock by host.
 """
 
 
+def _one_line(name: str) -> str:
+    """
+    A name with its line breaks, and the spaces around them, made one space.
+
+    OPSIN reads one name per line, so a name wrapped over two lines is two
+    names to it.
+
+    Args:
+        name: The name as the caller wrote it.
+
+    Returns:
+        The name on one line, without surrounding whitespace.
+
+    Examples:
+        >>> _one_line("ethyl\\r\\n  acetate\\n")
+        'ethyl acetate'
+        >>> _one_line("butan-2-one")
+        'butan-2-one'
+    """
+    return " ".join(part.strip() for part in name.splitlines()).strip()
+
+
 class OPSINError(ServiceError):
     """
     Base exception for OPSIN web-service failures.
 
-    The methods below do not let it reach the caller: they report a failure in
-    the ``status`` key of the dict they return, which is the contract they have
-    always had.
+    The methods of [`OPSIN`][provesid.opsin.OPSIN] do not let it reach the
+    caller: they report a failure in the ``status`` key of the dict they
+    return. [`PYOPSIN`][provesid.opsin.PYOPSIN] raises it when the local parser
+    returns another number of results than it was given names, because no
+    result could then be matched to its name.
 
     Examples:
         >>> issubclass(OPSINTimeoutError, OPSINError)
@@ -182,9 +211,11 @@ class OPSIN:
             own, ``"SUCCESS"`` or ``"FAILURE"``, and on a failure ``message``
             carries OPSIN's explanation of which part of the name it could not
             read. On a transport failure ``status`` is ``"FAILURE"`` and
-            ``message`` describes the failure; nothing is raised. A blank name is a ``"FAILURE"`` without a request:
-            sent, it would leave the URL ending in ``ws/.json``, and OPSIN
-            would answer about the name "ws".
+            ``message`` describes the failure; nothing is raised. Two kinds
+            of name are a ``"FAILURE"`` without a request: a blank one, for
+            which OPSIN would answer about the name "ws", and one with a ``/``
+            or a backslash, which the service's web server refuses.
+            [`PYOPSIN`][provesid.opsin.PYOPSIN] has no such limit.
 
         Examples:
             >>> OPSIN().get_id("ethanol")["smiles"]        # doctest: +SKIP
@@ -193,15 +224,26 @@ class OPSIN:
             'FAILURE'
             >>> OPSIN().get_id("  ")["message"]
             'empty name'
+            >>> OPSIN().get_id("benzene/toluene")["status"]
+            'FAILURE'
         """
         res = self._empty_res()
         res["iupac_name"] = iupac_name
-        if not iupac_name.strip():
+        name = _one_line(iupac_name)
+        if not name:
             res["status"] = "FAILURE"
             res["message"] = "empty name"
             return res
+        if "/" in name or "\\" in name:
+            # Unencoded, OPSIN reads what follows the slash and calls it a
+            # success; encoded, EBI's Tomcat answers 400 without asking OPSIN.
+            # Verified live on 2026-12-31.
+            res["status"] = "FAILURE"
+            res["message"] = ("the OPSIN web service cannot take a name with "
+                              "'/' or a backslash; PYOPSIN can")
+            return res
 
-        apiurl = self.base_url + iupac_name + '.json'
+        apiurl = self.base_url + quote(name, safe="") + '.json'
 
         try:
             jsondata = self._http.get_json(apiurl, timeout=timeout)
@@ -292,7 +334,12 @@ class PYOPSIN:
 
     Every method accepts a name or a list of names and returns a string or a
     list of strings to match. A name OPSIN cannot parse gives ``""`` and a
-    ``RuntimeWarning`` from ``py2opsin``; nothing is raised.
+    ``RuntimeWarning`` from ``py2opsin``. A line break inside a name is read as
+    a space.
+
+    Raises:
+        OPSINError: From any method, if the parser returns another number of
+            results than it was given names.
 
     Examples:
         >>> opsin = PYOPSIN()
@@ -315,6 +362,43 @@ class PYOPSIN:
         """
         self.jar_fpath = jar_fpath
 
+    def _run(self, iupac_name: Union[str, List[str]], output_format: str
+             ) -> Union[str, List[str]]:
+        """
+        Run the parser once, and check that every name got its own result.
+
+        ``py2opsin`` hands the names over in a text file, one per line. A line
+        break inside a name would make two of it and shift every later result
+        by one, so names are put on one line first. The file gets a unique
+        name: ``py2opsin``'s default is one fixed name in the working
+        directory, where two processes would read each other's names.
+
+        Args:
+            iupac_name: A name, or a list of names.
+            output_format: One of ``py2opsin``'s output formats.
+
+        Returns:
+            What ``py2opsin`` returns: a string for a name, a list for a list.
+
+        Raises:
+            OPSINError: If the number of results is not the number of names.
+                CML is not checked here; see `_split_cml`.
+        """
+        is_one_name = isinstance(iupac_name, str)
+        names = (_one_line(iupac_name) if is_one_name
+                 else [_one_line(name) for name in iupac_name])
+        if not is_one_name and not names:
+            return []
+        with tempfile.TemporaryDirectory(prefix="provesid_opsin_") as folder:
+            results = py2opsin(names, output_format=output_format,
+                               jar_fpath=self.jar_fpath,
+                               tmp_fpath=os.path.join(folder, "names.txt"))
+        if not is_one_name and output_format != "CML" and len(results) != len(names):
+            raise OPSINError(
+                f"OPSIN returned {len(results)} results for {len(names)} names, "
+                f"so they cannot be matched")
+        return results
+
     def get_smiles(self, iupac_name: str):
         """
         Parse a name to SMILES, as OPSIN writes it (not canonicalised).
@@ -331,8 +415,7 @@ class PYOPSIN:
             >>> PYOPSIN().get_smiles("notachemical12345")          # doctest: +SKIP
             ''
         """
-        smiles = py2opsin(iupac_name, output_format="SMILES", jar_fpath=self.jar_fpath)
-        return smiles
+        return self._run(iupac_name, "SMILES")
 
     def get_extended_smiles(self, iupac_name: str):
         """
@@ -348,8 +431,7 @@ class PYOPSIN:
             >>> PYOPSIN().get_extended_smiles("ethanol")           # doctest: +SKIP
             'C(C)O |$_AV:1;2;O$|'
         """
-        ext_smiles = py2opsin(iupac_name, output_format="ExtendedSMILES", jar_fpath=self.jar_fpath)
-        return ext_smiles
+        return self._run(iupac_name, "ExtendedSMILES")
 
     def get_inchi(self, iupac_name: str):
         """
@@ -365,8 +447,7 @@ class PYOPSIN:
             >>> PYOPSIN().get_inchi("ethanol")                     # doctest: +SKIP
             'InChI=1/C2H6O/c1-2-3/h3H,2H2,1H3'
         """
-        inchi = py2opsin(iupac_name, output_format="InChI", jar_fpath=self.jar_fpath)
-        return inchi
+        return self._run(iupac_name, "InChI")
 
     def get_std_inchi(self, iupac_name: str):
         """
@@ -382,8 +463,7 @@ class PYOPSIN:
             >>> PYOPSIN().get_std_inchi("ethanol")                 # doctest: +SKIP
             'InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3'
         """
-        std_inchi = py2opsin(iupac_name, output_format="StdInChI", jar_fpath=self.jar_fpath)
-        return std_inchi
+        return self._run(iupac_name, "StdInChI")
 
     def get_std_inchikey(self, iupac_name: str):
         """
@@ -399,8 +479,7 @@ class PYOPSIN:
             >>> PYOPSIN().get_std_inchikey("ethanol")              # doctest: +SKIP
             'LFQSCWFLJHTTHZ-UHFFFAOYSA-N'
         """
-        std_inchikey = py2opsin(iupac_name, output_format="StdInChIKey", jar_fpath=self.jar_fpath)
-        return std_inchikey
+        return self._run(iupac_name, "StdInChIKey")
 
     def get_CML(self, iupac_name: str):
         """
@@ -419,8 +498,7 @@ class PYOPSIN:
             >>> PYOPSIN().get_CML("ethanol")[:38]                  # doctest: +SKIP
             "<?xml version='1.0' encoding='UTF-8'?>"
         """
-        cml = py2opsin(iupac_name, output_format="CML", jar_fpath=self.jar_fpath)
-        return cml
+        return self._run(iupac_name, "CML")
 
     def get_id(self, iupac_name: str):
         """

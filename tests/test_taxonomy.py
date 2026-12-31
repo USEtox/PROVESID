@@ -10,6 +10,8 @@ must not depend on it. See the note at the end of this file.
 """
 
 import os
+import sys
+import types
 
 import pandas as pd
 import pytest
@@ -19,9 +21,11 @@ from provesid.taxonomy import (
     TAXONOMY_COLUMNS,
     ChebifierClassifier,
     ChebifierMissingError,
+    _build_element_class_mapping,
     _configure_chebifier_storage,
     chebifier_available,
     default_ensemble_available,
+    ensure_element_class_mappings,
     ensure_v244_indices,
     missing_ensemble_modules,
 )
@@ -109,6 +113,49 @@ class TestIndexPatch:
             ensure_v244_indices()
             second = ensure_v244_indices()
             assert all(v in {"ok", "missing"} for v in second.values())
+
+
+class _Graph:
+    """The part of the ChEBI graph the mapping reads: nodes with a name."""
+
+    def __init__(self, *names):
+        self.nodes = {str(i): {"name": name} for i, name in enumerate(names)}
+
+
+class TestElementClassMapping:
+    """T-1: the last class whose name contained the words used to win."""
+
+    @pytest.mark.parametrize("backwards", [False, True])
+    def test_only_the_exact_class_counts(self, backwards):
+        names = ["organic molecular entity", "carbon group molecular entity",
+                 "zinc molecular entity", "zinc molecular entity cation", None,
+                 "hydrogen molecular entity",
+                 "organoiodine compound", "organoiodine heterocyclic compound",
+                 "organophosphorus compound"]
+        graph = _Graph(*(reversed(names) if backwards else names))
+        named = {i: node["name"] for i, node in graph.nodes.items()}
+
+        entities = _build_element_class_mapping(graph, "XMolecularEntityClassifier")
+        assert {n: named[i] for n, i in entities.items()} == {
+            6: "organic molecular entity", 30: "zinc molecular entity"}
+        organo = _build_element_class_mapping(graph, "OrganoXCompoundClassifier")
+        assert {n: named[i] for n, i in organo.items()} == {53: "organoiodine compound"}
+
+    def test_files_of_an_earlier_version_are_replaced(self, tmp_path, monkeypatch):
+        """A file was never written again, so an upgrade kept the wrong classes."""
+        utils = types.ModuleType("chebifier.utils")
+        utils.load_chebi_graph = lambda: _Graph("organic molecular entity")
+        monkeypatch.setitem(sys.modules, "chebifier", types.ModuleType("chebifier"))
+        monkeypatch.setitem(sys.modules, "chebifier.utils", utils)
+        folder = tmp_path / "data" / "chebi_v244"
+        folder.mkdir(parents=True)
+        name = "XMolecularEntityClassifier"
+        mapping = folder / f"{name}_element_class_mapping.csv"
+        mapping.write_text("element_num,chebi_id\n6,wrong\n")
+
+        assert ensure_element_class_mappings(str(tmp_path))[name] == "written"
+        assert mapping.read_text().split() == ["element_num,chebi_id", "6,0"]
+        assert ensure_element_class_mappings(str(tmp_path))[name] == "ok"
 
 
 class TestPredictionNormalisation:

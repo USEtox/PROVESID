@@ -286,15 +286,17 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - 33,463 of 130,954 probability rows belong to substances the batch method cannot return. The single lookup does return them.
 - Two CAS numbers that map to the same substance leave one row, and the first number disappears [read].
 - **Fix:** start from `pm_probabilities`, and return one row per input CAS number.
+- **Done 2026-12-31.** The count above needs a correction: 19,948 of the rows belong to substances without a `zeropm_id`, and the batch returns these now. The other 13,515 name no substance at all in the released file, so no method can return them.
 
 ### Z-2 [HIGH] Tied top matches in ZeroPM are hidden [run]
 - **Location:** `zeropm.py:630-636`
 - 79,924 of 317,128 queries (25%) have more than one substance at rank 1. Callers take the first and get no signal. `Search` leaves ZeroPM out by default, which limits the damage.
 - **Fix:** add a stated tie-break and report the number of ties.
+- **Done 2026-12-31.** A tie means that the services ZeroPM asked (PubChem, CAS Common Chemistry, CompTox) disagree. The substance most services gave comes first, which settles 72,308 of the 79,924 ties; the lowest `inchi_id` decides the other 7,616. `get_top_matches` lists the tied substances, and the tables count them.
 
 ### D-2 [MEDIUM] PubChemID returns one compound for CAS numbers that have several [run]
 - 13,284 of 1,354,985 CAS numbers map to more than one CID. The docstring says the first is returned, but no method gives the rest.
-- **Fix:** add `get_all_by_cas()`.
+- **Fix:** add `get_all_by_cas()`. **Done 2026-12-31.** `Search` still uses only the first compound (S-10, item 7).
 
 ### D-3 [MEDIUM] Identifier input is not normalised consistently
 - Spaces, lower case and an `InChIKey=` prefix cause misses. A shared `provesid.identifiers` module would fix this once [Neon].
@@ -380,6 +382,7 @@ Other parser errors, reproduced but not counted [run]:
 - **Why High:** it needs the optional chebifier extra and concerns few elements. One of the five ChEBI graph snapshots here produces the error; the current one does not. A mapping file is never rebuilt once written, so this machine keeps the bad one.
 - **Do now:** delete the two CSV files and clear the chebifier cache; they are rebuilt correctly from the current graph. `EXProves` and `pKa` also call this classifier. If their classes were computed here after 3 August, recheck compounds with iodine, selenium or the ten metals.
 - **Done 2026-12-31:** both files and the four cached results were deleted, and the files rebuilt from the current graph. All 14 wrong elements now have the exact class.
+- **Code done 2026-12-31:** only the exact class name counts, and files from earlier versions are rebuilt. With the current graph this gives the same files as before.
 - **Wider than first measured:** the wrong nitrogen class also changes ordinary nitrogen compounds. The old and new files were compared on 120 EXProves compounds; repeat runs on 55 of them were identical, so the differences come from the files.
   - 5 of 60 random compounds without iodine, selenium or the ten metals changed. One is a correction: a nitrogen mustard is no longer a *heterocyclic compound*. Three aromatic compounds lose a correct *cyclic compound* label, and trichloronitrosomethane loses *organic molecule*. The right files are therefore not better for every compound; the ensemble's scores shift with them.
   - 18 of 40 compounds labelled *organonitrogen heterocyclic compound* without having a heterocycle changed. With the old files 30 of them got that label, with the new ones 18, so part of the error comes from elsewhere in the ensemble.

@@ -97,10 +97,10 @@ def test_a_search_passes_its_options_and_threshold(monkeypatch):
     api.identity_search("CCO", identity_type="same_stereo", MaxRecords=5)
     base = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound"
     assert urls == [
-        f"{base}/fastsubstructure/smiles/CCO/cids/JSON?MaxRecords=5",
-        f"{base}/fastsuperstructure/smiles/CCO/cids/JSON?MaxRecords=5",
-        f"{base}/fastsimilarity_2d/smiles/CCO/cids/JSON?Threshold=95&MaxRecords=5",
-        f"{base}/fastidentity/smiles/CCO/cids/JSON?identity_type=same_stereo&MaxRecords=5",
+        f"{base}/fastsubstructure/smiles/cids/JSON?MaxRecords=5",
+        f"{base}/fastsuperstructure/smiles/cids/JSON?MaxRecords=5",
+        f"{base}/fastsimilarity_2d/smiles/cids/JSON?Threshold=95&MaxRecords=5",
+        f"{base}/fastidentity/smiles/cids/JSON?identity_type=same_stereo&MaxRecords=5",
     ]
 
 

@@ -176,6 +176,35 @@ The online clients, from step 4 of the same plan.
 - `PropertyData.reference` holds every reference of the value, joined with `|`.
 - `PYOPSIN` methods return `[]` for an empty list, not `['']`.
 
+The databases, from step 4 of the same plan.
+
+### Fixed
+
+- **`ZeroPM.batch_get_pm_probabilities` left out substances (Z-1).** Those
+  without a `zeropm_id` were missing, 19,948 of the 130,954 rows of
+  probabilities, though `get_pm_probabilities` returned them. Of two CAS
+  numbers for one substance, one disappeared. The table has a row for every
+  distinct CAS number or ID that has an assessment, in the order given.
+- **ZeroPM's first match could be an arbitrary one of several (Z-2).** For
+  79,924 of 317,128 CAS numbers and names, the services ZeroPM asked disagree
+  and several substances share the top rank. The one most services gave comes
+  first now, then the lowest `inchi_id`. In a sample of 3,087 CAS numbers the
+  first substance changed for 137.
+- **Element classes of chebifier could be the wrong ChEBI class (T-1).** Any
+  class whose name began with the element's was taken, so the result depended on
+  the order of the graph. Names must match exactly now. Mapping files written
+  by earlier versions are rebuilt at the next classification.
+- ZeroPM lookups by CAS number or name took about 0.3 s, because SQLite used
+  the wrong index.
+
+### Added
+
+- `ZeroPM.get_top_matches(cas=... or name=...)`: every substance that shares
+  the top rank. `n_services` and `n_at_rank` in the ID tables, and
+  `n_top_matches` in `batch_get_pm_probabilities(cas_list=...)`, show a tie.
+- `PubChemID.get_all_by_cas()`: every compound with a CAS number, for the
+  13,284 that have several (D-2). `get_by_cas` returns the first of them.
+
 Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 

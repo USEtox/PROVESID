@@ -305,6 +305,13 @@ def ensure_v244_indices() -> Dict[str, str]:
     return results
 
 
+ELEMENT_MAPPING_FORMAT = "2"
+"""Written next to the element mapping files. Files without it, or with another
+value, come from a version of PROVESID that could choose the wrong class, and
+are built again.
+"""
+
+
 def ensure_element_class_mappings(
     data_dir: Optional[str] = None, chebi_version: int = 244
 ) -> Dict[str, str]:
@@ -319,8 +326,9 @@ def ensure_element_class_mappings(
     be constructed at all without these files, and the whole ensemble fails with
     ``TypeError: argument of type 'NoneType' is not iterable``.
 
-    This writes both files into the PROVESID chebifier data directory using
-    upstream's own derivation rules, skipping unnamed nodes.
+    This writes both files into the PROVESID chebifier data directory, matching
+    the classes by their exact names. Files that an earlier version of PROVESID
+    wrote are replaced, because their classes could be wrong.
     [`ChebifierClassifier.ensemble`][provesid.taxonomy.ChebifierClassifier.ensemble]
     then builds the ensemble with that directory as the working directory, so
     the files are found without writing anything into the caller's working
@@ -334,7 +342,7 @@ def ensure_element_class_mappings(
 
     Returns:
         Mapping of classifier name to a status string: ``"written"``, ``"ok"``
-        (already present), or ``"unavailable"`` (chebifier not installed, so the
+        (already present and up to date), or ``"unavailable"`` (chebifier not installed, so the
         ChEBI graph could not be loaded).
 
     Examples:
@@ -349,7 +357,11 @@ def ensure_element_class_mappings(
         name: os.path.join(target_dir, f"{name}_element_class_mapping.csv")
         for name in ("XMolecularEntityClassifier", "OrganoXCompoundClassifier")
     }
-    results = {name: "ok" for name, path in paths.items() if os.path.exists(path)}
+    format_file = Path(target_dir, "element_class_mapping.format")
+    up_to_date = (format_file.exists()
+                  and format_file.read_text().strip() == ELEMENT_MAPPING_FORMAT)
+    results = {name: "ok" for name, path in paths.items()
+               if up_to_date and os.path.exists(path)}
     missing = [name for name in paths if name not in results]
     if not missing:
         return results
@@ -374,24 +386,31 @@ def ensure_element_class_mappings(
             name, len(mapping), paths[name],
         )
         results[name] = "written"
+    format_file.write_text(ELEMENT_MAPPING_FORMAT + "\n")
     return results
 
 
 def _build_element_class_mapping(chebi_graph, classifier_name: str) -> Dict[int, str]:
-    """Derive one element-number to ChEBI-id mapping from the ChEBI graph.
+    """Find the ChEBI class of each element's compounds, by its exact name.
 
-    Mirrors the derivation in ``chemlog_extra.alg_classification``, including its
-    deliberate omissions (hydrogen for molecular entities, phosphorus for organo-X
-    compounds — both handled by chemlog's own modules), but skips nodes whose
-    ``name`` is missing or ``None`` instead of raising on them.
+    The classes are ``"<element> molecular entity"`` and ``"organo<element>
+    compound"``. Carbon's is ``"organic molecular entity"``.
+
+    ``chemlog_extra.alg_classification`` also accepts names that only contain
+    these words, and keeps the last one it meets. For iodine that could be
+    ``"organoiodine heterocyclic compound"``, depending on the order of the
+    graph. Its omissions are kept: hydrogen among the molecular entities and
+    phosphorus among the organo compounds, which chemlog handles elsewhere.
 
     Args:
-        chebi_graph: The ChEBI ontology graph loaded by chebifier.
+        chebi_graph: The ChEBI ontology graph loaded by chebifier. Nodes
+            without a name are skipped.
         classifier_name: ``"XMolecularEntityClassifier"`` or
             ``"OrganoXCompoundClassifier"``.
 
     Returns:
-        Mapping of atomic number to ChEBI id (as a string).
+        Mapping of atomic number to ChEBI id (as a string), for the elements
+        that have such a class.
 
     Raises:
         ValueError: If ``classifier_name`` is not one of the two supported names.
@@ -399,28 +418,16 @@ def _build_element_class_mapping(chebi_graph, classifier_name: str) -> Dict[int,
     from rdkit import Chem
 
     table = Chem.GetPeriodicTable()
+    elements = {number: table.GetElementName(number).lower() for number in range(1, 119)}
 
     if classifier_name == "XMolecularEntityClassifier":
-        # Skips hydrogen: ChemLog's atom formalisation has no explicit hydrogens.
-        elements = {table.GetElementName(i).lower(): i for i in range(2, 119)}
-
-        def element_of(name: str) -> Optional[str]:
-            if " molecular entity" not in name:
-                return None
-            element = name.split(" ")[0]
-            return "carbon" if element == "organic" else element
-
+        del elements[1]    # ChemLog's atom formalisation has no explicit hydrogens
+        class_names = {f"{name} molecular entity": n for n, name in elements.items()}
+        del class_names["carbon molecular entity"]
+        class_names["organic molecular entity"] = 6
     elif classifier_name == "OrganoXCompoundClassifier":
-        # Skips phosphorus: organophosphorus uses a broader definition upstream.
-        elements = {
-            table.GetElementName(i).lower(): i for i in range(1, 119) if i != 15
-        }
-
-        def element_of(name: str) -> Optional[str]:
-            if not name.startswith("organo") or " compound" not in name:
-                return None
-            return name[len("organo"):].split(" ")[0]
-
+        del elements[15]   # organophosphorus has a broader definition upstream
+        class_names = {f"organo{name} compound": n for n, name in elements.items()}
     else:
         raise ValueError(
             "classifier_name must be 'XMolecularEntityClassifier' or "
@@ -429,12 +436,9 @@ def _build_element_class_mapping(chebi_graph, classifier_name: str) -> Dict[int,
 
     mapping: Dict[int, str] = {}
     for chebi_id, properties in chebi_graph.nodes.items():
-        name = properties.get("name")
-        if not name:
-            continue
-        element = element_of(name)
-        if element in elements:
-            mapping[elements[element]] = str(chebi_id)
+        number = class_names.get(properties.get("name"))
+        if number is not None:
+            mapping[number] = str(chebi_id)
     return mapping
 
 

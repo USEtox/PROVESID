@@ -628,8 +628,9 @@ class PubChemID(SQLiteClient):
 
         Returns:
             (dict): The [`get_by_cid`][provesid.pubchem_id.PubChemID.get_by_cid]
-                record, or None if not found. A CAS
-            number PubChem gives to several compounds returns the first one.
+                record, or None if not found. PubChem gives 1% of the CAS
+                numbers to several compounds; this is the first of
+                [`get_all_by_cas`][provesid.pubchem_id.PubChemID.get_all_by_cas].
 
         Examples:
             >>> db = PubChemID()
@@ -639,16 +640,44 @@ class PubChemID(SQLiteClient):
             >>> db.get_by_cas("50782") is None       # the hyphens are required
             True
         """
+        for cid in self._cids_with_cas(cas):
+            return self.get_by_cid(cid)
+        return None
+
+    def get_all_by_cas(self, cas: str) -> List[Dict[str, Any]]:
+        """
+        Get every compound PubChem lists under a CAS Registry Number.
+
+        Usually one. Where there are more, they are forms of one substance
+        that depositors gave the same number, such as other stereochemistry,
+        or a salt and its acid.
+
+        Args:
+            cas (str): CAS Registry Number (e.g., "50-78-2")
+
+        Returns:
+            (list): One [`get_by_cid`][provesid.pubchem_id.PubChemID.get_by_cid]
+                record per compound, in database order, which is not a
+                ranking. Empty if the number is not found.
+
+        Examples:
+            >>> db = PubChemID()
+            >>> [record['cid'] for record in db.get_all_by_cas("50-78-2")]
+            [2244]
+            >>> db.get_all_by_cas("0-00-0")
+            []
+        """
+        records = [self.get_by_cid(cid) for cid in self._cids_with_cas(cas)]
+        return [record for record in records if record]
+
+    def _cids_with_cas(self, cas: str) -> List[int]:
+        """The CIDs listed under a CAS number, each once, in database order."""
         cursor = self.conn.cursor()
         cursor.execute("""
-            SELECT cid FROM cas_numbers WHERE cas = ? LIMIT 1
+            SELECT cid FROM cas_numbers WHERE cas = ?
+            GROUP BY cid ORDER BY MIN(id)
         """, (cas,))
-
-        row = cursor.fetchone()
-        if not row:
-            return None
-
-        return self.get_by_cid(row[0])
+        return [row[0] for row in cursor.fetchall()]
 
     def get_by_inchikey(self, inchikey: str) -> Optional[Dict[str, Any]]:
         """
@@ -869,7 +898,9 @@ class PubChemID(SQLiteClient):
             cas: CAS Registry Number, with hyphens.
 
         Returns:
-            The CID, or None if the CAS number is not in the database.
+            The CID, or None if the CAS number is not in the database. The
+            first of several, as in
+            [`get_by_cas`][provesid.pubchem_id.PubChemID.get_by_cas].
 
         Examples:
             >>> db = PubChemID()

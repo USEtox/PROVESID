@@ -123,7 +123,7 @@ def test_zero_consensus_still_short_circuits(resolver):
 def test_confidence_stays_in_unit_interval(resolver, method, n):
     """Every method/support combination must produce a score in [0, 1]."""
     score = resolver._compute_confidence(
-        method, 1.0, fuzzy_score=1.0, tanimoto=1.0, query_score=1.0, n_source_support=n
+        method, 1.0, fuzzy_score=1.0, query_score=1.0, n_source_support=n
     )
     assert 0.0 <= score <= 1.0
 

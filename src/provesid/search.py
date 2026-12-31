@@ -3,8 +3,7 @@
 Provides the [`Search`][provesid.search.Search] class for resolving chemical
 identifiers across multiple offline databases (ChEBI, CompTox, PubChemID,
 ChEMBL) with structure-aware matching, confidence scoring, fuzzy name search,
-Tanimoto similarity search, InChIKey-skeleton matching, and salt/solvent
-stripping.
+InChIKey-skeleton matching, and salt/solvent stripping.
 
 The datasets these sources read are large --- ~21 GiB to download and ~6.7 GiB
 installed, PubChem's being built from 14.3 GiB of FTP files that are deleted as
@@ -72,6 +71,7 @@ import copy
 import logging
 import re
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Type, Union
@@ -95,8 +95,6 @@ from .tools import (
     adds_only_double_bonds,
     apply_candidate_to_result,
     candidate_compatible_with_consensus,
-    candidate_from_chembl_row,
-    candidate_from_pubchem_row,
     compute_consensus,
     exact_form,
     formula_element_counts,
@@ -113,8 +111,8 @@ from .tools import (
 
 # ── Optional RDKit ─────────────────────────────────────────────────────────────
 try:
-    from rdkit import Chem, DataStructs, rdBase
-    from rdkit.Chem import AllChem, Descriptors
+    from rdkit import Chem, rdBase
+    from rdkit.Chem import Descriptors
     from rdkit.Chem.MolStandardize import rdMolStandardize
     from rdkit.Chem.SaltRemover import SaltRemover as _SaltRemover
 
@@ -123,8 +121,6 @@ except ImportError:  # pragma: no cover
     Chem = None  # type: ignore[assignment]
     rdBase = None  # type: ignore[assignment]
     rdMolStandardize = None  # type: ignore[assignment]
-    DataStructs = None  # type: ignore[assignment]
-    AllChem = None  # type: ignore[assignment]
     Descriptors = None  # type: ignore[assignment]
     _SaltRemover = None  # type: ignore[assignment]
     RDKIT_AVAILABLE = False
@@ -152,7 +148,6 @@ _BASE_CONFIDENCE: Dict[str, float] = {
     "opsin": 0.97,
     "exact_name": 0.80,
     "inchikey_skeleton": 0.75,
-    "tanimoto": 0.0,   # filled dynamically from Tanimoto score
     "fuzzy_name": 0.0,  # filled dynamically from rapidfuzz score
     "formula": 0.30,
     "unknown": 0.50,
@@ -185,8 +180,8 @@ _SUPPORT_FACTOR_MAX = 1.00  # three or more databases agree
 _NO_STRUCTURE_FACTOR = 0.80
 
 # Match methods that claim the query *identifies* the compound.  Only clusters
-# found this way can contradict one another; the clusters of a formula, a
-# fuzzy name or a Tanimoto search are alternatives by design.
+# found this way can contradict one another; the clusters of a formula or a
+# fuzzy name are alternatives by design.
 _EXACT_METHODS = frozenset(
     ["exact_inchikey", "exact_smiles", "inchi", "exact_cas", "dtxsid", "opsin", "exact_name"]
 )
@@ -296,6 +291,17 @@ be used as it is:
     row that is the runner-up; for a lower row of ``n_hits="all"``, the
     winner.
 """
+
+# What ``foundby`` says for each identifier type.
+_FOUND_BY: Dict[str, str] = {
+    "cas": "CASRN",
+    "name": "name",
+    "smiles": "SMILES",
+    "inchi": "InChI",
+    "inchikey": "InChIKey",
+    "dtxsid": "DTXSID",
+    "formula": "formula",
+}
 
 # Name-normalization: prefixes to strip before fuzzy matching.
 _NAME_PREFIXES = re.compile(
@@ -522,8 +528,6 @@ class Search:
       independent databases corroborate the structure.
     - **Fuzzy name matching**: rapidfuzz ``ratio`` scorer with configurable
       cut-off (enabled with ``fuzzy=True``).
-    - **Tanimoto similarity search**: Morgan-fingerprint-based fallback when
-      ``similarity_threshold > 0``.
     - **InChIKey skeleton matching**: 14-character connectivity-layer prefix
       search (enabled with ``inchikey_skeleton=True``).
     - **Salt/solvent stripping**: RDKit SaltRemover + largest-fragment picker
@@ -534,7 +538,7 @@ class Search:
       (skeleton-aware), so a wrong top hit from one source no longer dominates.
     - **Query-aware ranking**: clusters are ranked by a confidence that combines
       the method base, how well each candidate matches the *query itself*
-      (name similarity / Tanimoto), and cross-source support.
+      (name similarity), and cross-source support.
     - **Multi-hit output**: ``n_hits`` returns the best ``N`` (or ``"all"``)
       distinct compounds per query, ranked with a ``hit_rank`` column.  Default
       is one row per query.
@@ -562,8 +566,6 @@ class Search:
             arguments applied.
         strip_salts (bool): Strip salts/solvents and report parent molecule.
         fuzzy (bool): Enable fuzzy name matching via rapidfuzz.
-        similarity_threshold (float): Minimum Tanimoto similarity for
-            structure-based fallback search (0.0 disables it).
         inchikey_skeleton (bool): Enable InChIKey 14-char skeleton matching.
         show_progress (bool): Display tqdm progress bar during batch queries.
         salt_smarts (list[str]): Additional SMARTS patterns to remove during
@@ -661,7 +663,6 @@ class Search:
             "fuzzy_score_cutoff": 80.0,
             "fuzzy_scorer": "ratio",
             "inchikey_skeleton": False,
-            "similarity_threshold": 0.0,
             # ZeroPM is a regulatory-inventory harvest rather than a curated
             # compound database, so its rows are kept out of the default
             # corroboration vote.
@@ -699,7 +700,6 @@ class Search:
         **PRESETS["balanced"],
         "fuzzy": True,
         "inchikey_skeleton": True,
-        "similarity_threshold": 0.7,
         "sources": tuple(SOURCE_KEYS),
         "n_hits": "all",
     }
@@ -717,7 +717,6 @@ class Search:
         preset: str = "balanced",
         strip_salts: bool = False,
         fuzzy: Optional[bool] = None,
-        similarity_threshold: Optional[float] = None,
         inchikey_skeleton: Optional[bool] = None,
         show_progress: bool = True,
         salt_smarts: Optional[List[str]] = None,
@@ -765,9 +764,9 @@ class Search:
                     names another compound (``on_conflict="refuse"``).
                     Fewer answers, fewer wrong ones.
                 ``"recall"``
-                    Fuzzy names, InChIKey-skeleton and Tanimoto (0.7)
-                    widening, ZeroPM queried, and every plausible compound
-                    returned (``n_hits="all"``).  Read ``confidence`` and
+                    Fuzzy names and InChIKey-skeleton widening, ZeroPM
+                    queried, and every plausible compound returned
+                    (``n_hits="all"``).  Read ``confidence`` and
                     ``n_source_support`` before trusting a row.
 
                 The arguments marked *preset* below default to ``None``, which
@@ -779,10 +778,6 @@ class Search:
                 ``parent_smiles`` / ``parent_inchikey`` columns.
             fuzzy: *Preset.*  Enable fuzzy name matching when an exact name
                 match fails.  Requires rapidfuzz.  Balanced: ``False``.
-            similarity_threshold: *Preset.*  Tanimoto similarity threshold in
-                [0, 1].  When > 0 a Morgan-fingerprint similarity search is run
-                as a fallback for SMILES queries with no exact match.  0.0
-                disables the search entirely.  Balanced: ``0.0``.
             inchikey_skeleton: *Preset.*  When True, fall back to 14-character
                 InChIKey prefix matching when an exact InChIKey match fails.
                 Balanced: ``False``.
@@ -981,7 +976,6 @@ class Search:
             "fuzzy_score_cutoff": fuzzy_score_cutoff,
             "fuzzy_scorer": fuzzy_scorer,
             "inchikey_skeleton": inchikey_skeleton,
-            "similarity_threshold": similarity_threshold,
             "sources": sources,
             "top_k_per_source": top_k_per_source,
             "cluster_by_skeleton": cluster_by_skeleton,
@@ -999,7 +993,6 @@ class Search:
         self.preset = preset
         self.strip_salts = strip_salts
         self.fuzzy = bool(chosen["fuzzy"])
-        self.similarity_threshold = float(chosen["similarity_threshold"])
         self.inchikey_skeleton = bool(chosen["inchikey_skeleton"])
         self.show_progress = show_progress
         self.salt_smarts: List[str] = list(salt_smarts or [])
@@ -1503,13 +1496,18 @@ class Search:
             queries: Input identifiers in any of the following forms:
 
                 - A single string — returns a one-row DataFrame.
-                - A list of strings — one row per query.
+                - A list of strings, or a tuple, Series or array — one row
+                  per query.
                 - A `pandas.DataFrame` — the column given by ``column``
                   is used as the query list.  All other columns are preserved
                   in the output (broadcast across the hit rows of each query).
                 - A file path (`pathlib.Path` or string ending in
                   ``.csv`` / ``.parquet``) — read into a DataFrame first;
                   ``column`` must be provided.
+
+                An empty value (None, NaN or a blank string) is not searched.
+                It has a row like that of a query nothing was found for, with
+                None as its ``query``.
 
             column: Column name to read from a DataFrame or file input.
                 Required when ``queries`` is a DataFrame or file path.
@@ -1768,7 +1766,7 @@ class Search:
         self,
         queries: Union[str, List[str], pd.DataFrame, Path],
         column: Optional[str],
-    ) -> Tuple[List[str], Optional[pd.DataFrame]]:
+    ) -> Tuple[List[Optional[str]], Optional[pd.DataFrame]]:
         """Convert the ``queries`` argument to a plain list of strings.
 
         Args:
@@ -1776,11 +1774,16 @@ class Search:
             column: Column name for DataFrame/file inputs.
 
         Returns:
-            Tuple of (query_list, optional extra DataFrame for merge).
+            Tuple of (query_list, optional extra DataFrame for merge).  An
+            empty cell (None, NaN, or a blank string) is None in the list.
 
         Raises:
             ValueError: If a DataFrame/file is given without a column name.
         """
+        def as_queries(values: Any) -> List[Optional[str]]:
+            """The values as strings, and None for those that hold nothing."""
+            return [None if is_missing(value) else str(value) for value in values]
+
         # File path
         if isinstance(queries, (str, Path)):
             p = Path(queries)
@@ -1793,10 +1796,10 @@ class Search:
                     df = pd.read_parquet(p)
                 else:
                     df = pd.read_csv(p)
-                return df[column].astype(str).tolist(), df
+                return as_queries(df[column]), df
 
             # Treat as a bare string query
-            return [str(queries)], None
+            return as_queries([queries]), None
 
         # DataFrame
         if isinstance(queries, pd.DataFrame):
@@ -1804,17 +1807,17 @@ class Search:
                 raise ValueError(
                     "Provide column= when passing a DataFrame as queries."
                 )
-            return queries[column].astype(str).tolist(), queries
+            return as_queries(queries[column]), queries
 
-        # List of strings
-        if isinstance(queries, list):
-            return [str(q) for q in queries], None
+        # A list, a tuple, a Series, an array
+        if isinstance(queries, Iterable):
+            return as_queries(queries), None
 
-        return [str(queries)], None
+        return as_queries([queries]), None
 
     # ── Single-query dispatcher ───────────────────────────────────────────────
 
-    def _look_up(self, query: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    def _look_up(self, query: Optional[str]) -> Tuple[Dict[str, Any], List[Dict[str, Any]], Optional[Dict[str, Any]]]:
         """Dispatch one query to its resolver and return what the sources hold.
 
         Everything here depends on the query alone, not on the row it came
@@ -1824,12 +1827,16 @@ class Search:
         resolver has to know about it (see `_online_pool`).
 
         Args:
-            query: A single identifier string.
+            query: A single identifier string, or None for an empty cell,
+                which no source is asked about.
 
         Returns:
             ``(base_template, pool, opsin_anchor)``, as `_finalise_hits`
             takes them.
         """
+        if query is None:
+            return self._empty_result(None, _FOUND_BY[self.identifier_type]), [], None
+
         dispatch = {
             "cas": self._resolve_cas,
             "name": self._resolve_name,
@@ -1846,11 +1853,11 @@ class Search:
 
     # ── Empty result template ─────────────────────────────────────────────────
 
-    def _empty_result(self, query: str, foundby: str) -> Dict[str, Any]:
+    def _empty_result(self, query: Optional[str], foundby: str) -> Dict[str, Any]:
         """Return a result dict with all fields initialised to None/defaults.
 
         Args:
-            query: The original query string.
+            query: The original query string, or None for an empty cell.
             foundby: The identifier type used for the search.
 
         Returns:
@@ -2158,7 +2165,7 @@ class Search:
         Returns:
             Tuple of (base result template, candidate pool, ``None``).
         """
-        result = self._empty_result(cas, "CASRN")
+        result = self._empty_result(cas, _FOUND_BY["cas"])
         result["match_method"] = "exact_cas"
 
         hits = _best_supported_entries(self._collect("cas", cas, k=_MAX_CAS_ENTRIES))
@@ -2231,7 +2238,7 @@ class Search:
         Returns:
             Tuple of (base result template, candidate pool, OPSIN anchor dict).
         """
-        result = self._empty_result(name, "name")
+        result = self._empty_result(name, _FOUND_BY["name"])
         result["match_method"] = "exact_name"
         pool = self._candidate_pool_from_name(name)
 
@@ -2317,8 +2324,7 @@ class Search:
         CompTox compounds written as RDKit writes them.  The text is compared
         only for a SMILES that has no InChIKey: one RDKit cannot read, or one
         with an attachment point.  The SMILES of the query is kept in the
-        result.  Falls back to Tanimoto similarity search when
-        ``self.similarity_threshold > 0`` and no exact match is found.
+        result.
 
         Args:
             smiles: SMILES string.
@@ -2326,7 +2332,7 @@ class Search:
         Returns:
             Tuple of (base result template, candidate pool, ``None``).
         """
-        result = self._empty_result(smiles, "SMILES")
+        result = self._empty_result(smiles, _FOUND_BY["smiles"])
         result["match_method"] = "exact_smiles"
         result["SMILES"] = smiles
 
@@ -2344,13 +2350,6 @@ class Search:
                 retry = [key for key in ("comptox", "pubchem") if hits.get(key) == []]
                 hits.update(self._collect("smiles", canonical, sources=retry))
 
-        # Tanimoto similarity fallback
-        if not _any_candidate(hits) and self.similarity_threshold > 0:
-            similar, tanimoto_score = self._tanimoto_candidates(smiles)
-            if _any_candidate(similar):
-                score = tanimoto_score if tanimoto_score is not None else 0.0
-                return result, self._pool(similar, "tanimoto", score), None
-
         return result, self._pool(hits, "exact_smiles"), None
 
     # ── InChI resolver ────────────────────────────────────────────────────────
@@ -2367,7 +2366,7 @@ class Search:
         Returns:
             Tuple of (base result template, candidate pool, ``None``).
         """
-        result = self._empty_result(inchi, "InChI")
+        result = self._empty_result(inchi, _FOUND_BY["inchi"])
         result["match_method"] = "inchi"
         result["InChI"] = inchi
 
@@ -2413,7 +2412,7 @@ class Search:
         Returns:
             Tuple of (base result template, candidate pool, ``None``).
         """
-        result = self._empty_result(inchikey, "InChIKey")
+        result = self._empty_result(inchikey, _FOUND_BY["inchikey"])
         result["match_method"] = "exact_inchikey"
         result["InChIKey"] = inchikey
         result["_query_inchikey"] = inchikey
@@ -2458,7 +2457,7 @@ class Search:
         Returns:
             Tuple of (base result template, candidate pool, ``None``).
         """
-        result = self._empty_result(dtxsid, "DTXSID")
+        result = self._empty_result(dtxsid, _FOUND_BY["dtxsid"])
         result["match_method"] = "dtxsid"
         result["DTXSID"] = dtxsid
 
@@ -2501,7 +2500,7 @@ class Search:
         Returns:
             Tuple of (base result template, candidate pool, ``None``).
         """
-        result = self._empty_result(formula, "formula")
+        result = self._empty_result(formula, _FOUND_BY["formula"])
         result["match_method"] = "formula"
         result["molecular_formula"] = formula
 
@@ -2533,91 +2532,6 @@ class Search:
         n = _NAME_PREFIXES.sub("", n)
         n = re.sub(r"\s+", " ", n).strip()
         return _ABBREVIATIONS.get(n, n)
-
-    # ── Tanimoto similarity search ────────────────────────────────────────────
-
-    def _tanimoto_candidates(
-        self, query_smiles: str
-    ) -> Tuple[Hits, Optional[float]]:
-        """Find structurally similar compounds using Tanimoto similarity.
-
-        Computes a Morgan fingerprint for ``query_smiles`` and queries each
-        source with its similarity search capabilities.  Returns candidates
-        that meet ``self.similarity_threshold``.
-
-        Args:
-            query_smiles: Query SMILES string.
-
-        Returns:
-            Tuple of:
-
-            - Source key -> candidates (the best match per source at or
-              above threshold).
-            - Best Tanimoto score observed, or ``None`` if RDKit is unavailable.
-
-        Note:
-            This is an initial implementation that uses per-source lookup; a
-            future Parquet + vectorised fingerprint approach will be faster for
-            large datasets.
-        """
-        candidates: Hits = {}
-
-        if not RDKIT_AVAILABLE or Chem is None or DataStructs is None or AllChem is None:
-            log.warning("RDKit not available; Tanimoto search skipped.")
-            return candidates, None
-
-        try:
-            mol = Chem.MolFromSmiles(query_smiles)
-            if mol is None:
-                return candidates, None
-            query_fp = AllChem.GetMorganFingerprintAsBitVect(mol, radius=2, nBits=2048)
-        except Exception as exc:
-            log.warning("Could not compute fingerprint for %r: %s", query_smiles, exc)
-            return candidates, None
-
-        best_tanimoto: float = 0.0
-
-        def _tanimoto_from_smiles(smiles: Optional[str]) -> float:
-            if is_missing(smiles) or Chem is None:
-                return 0.0
-            try:
-                m = Chem.MolFromSmiles(str(smiles))
-                if m is None:
-                    return 0.0
-                fp = AllChem.GetMorganFingerprintAsBitVect(m, radius=2, nBits=2048)
-                return DataStructs.TanimotoSimilarity(query_fp, fp)
-            except Exception:
-                return 0.0
-
-        # ChEMBL provides a native similarity search
-        chembl = self._clients.get("chembl")
-        if chembl is not None:
-            try:
-                row = chembl.search_by_smiles(query_smiles)
-                if row:
-                    t = _tanimoto_from_smiles(row.get("canonical_smiles"))
-                    if t >= self.similarity_threshold:
-                        candidates["chembl"] = [candidate_from_chembl_row(row, chembl)]
-                        best_tanimoto = max(best_tanimoto, t)
-            except Exception as exc:
-                log.warning("ChEMBL Tanimoto search failed: %s", exc)
-
-        # PubChemID — try canonical SMILES lookup as a proxy
-        pubchem = self._clients.get("pubchem")
-        if pubchem is not None:
-            try:
-                norm = normalize_structure(query_smiles)
-                if not is_missing(norm["canonical_smiles"]):
-                    row = pubchem.get_by_smiles(norm["canonical_smiles"])
-                    if row:
-                        t = _tanimoto_from_smiles(row.get("smiles") or row.get("canonical_smiles"))
-                        if t >= self.similarity_threshold:
-                            candidates["pubchem"] = [candidate_from_pubchem_row(row)]
-                            best_tanimoto = max(best_tanimoto, t)
-            except Exception as exc:
-                log.warning("PubChemID Tanimoto search failed: %s", exc)
-
-        return candidates, best_tanimoto if best_tanimoto > 0 else None
 
     # ── Source details ────────────────────────────────────────────────────────
 
@@ -2685,14 +2599,13 @@ class Search:
         consensus_score: float,
         *,
         fuzzy_score: Optional[float] = None,
-        tanimoto: Optional[float] = None,
         query_score: Optional[float] = None,
         n_source_support: int = 0,
     ) -> float:
         """Compute the final confidence score for a result.
 
-        The base confidence depends on the match method.  For fuzzy and
-        Tanimoto methods, the raw similarity is used as the base.  The base is
+        The base confidence depends on the match method.  For a fuzzy name, the
+        raw similarity is used as the base.  The base is
         modulated by a query-agreement term (weighted by ``self.query_weight``),
         by the cross-source consensus score, and by how many independent
         databases carry the structure, so that a strong query match, agreement
@@ -2730,10 +2643,8 @@ class Search:
             fuzzy_score: rapidfuzz similarity in [0, 1]; used when
                 ``match_method == "fuzzy_name"``, scaled by the ``exact_name``
                 base so a fuzzy match never outranks an exact one.
-            tanimoto: Tanimoto similarity in [0, 1]; used when
-                ``match_method == "tanimoto"``.
             query_score: Query-agreement signal in [0, 1] for name/formula
-                methods.  Ignored (treated as 1.0) for fuzzy/Tanimoto where the
+                methods.  Ignored (treated as 1.0) for a fuzzy name, where the
                 similarity already lives in the base.
             n_source_support: Number of independent databases carrying this
                 structure.  ``0`` means the cluster came from OPSIN alone and is
@@ -2758,9 +2669,6 @@ class Search:
                 else 0.5
             )
             q = 1.0  # similarity already captured in base
-        elif match_method == "tanimoto":
-            base = (tanimoto * 0.85) if tanimoto is not None else 0.5
-            q = 1.0
 
         w_q = max(0.0, min(1.0, self.query_weight))
         query_term = w_q * q + (1.0 - w_q)
@@ -3058,13 +2966,11 @@ class Search:
             (m.get("query_match_score", 0.0) for m in members), default=0.0
         )
         fuzzy_score = cluster_query_score if cluster_method == "fuzzy_name" else None
-        tanimoto = cluster_query_score if cluster_method == "tanimoto" else None
         result["n_source_support"] = len(independent)
         result["confidence"] = self._compute_confidence(
             cluster_method,
             match_score,
             fuzzy_score=fuzzy_score,
-            tanimoto=tanimoto,
             query_score=cluster_query_score,
             n_source_support=result["n_source_support"],
         )
@@ -3268,7 +3174,7 @@ def resolve_cascade(
     fallback_column: Optional[str] = None,
     prefix: str = "provesid_",
 ) -> pd.DataFrame:
-    """Resolve each row through a series of Search stages; the first hit wins.
+    """Resolve each row through a series of Search stages; the first accepted hit wins.
 
     Experimental datasets are annotated unevenly — some rows have a CAS number,
     some only a name, some only a structure. This runs several
@@ -3276,9 +3182,12 @@ def resolve_cascade(
     stage only the rows that are still unresolved, so every row is resolved by
     the most reliable identifier it actually has.
 
-    Each hit is checked with ``accept`` before it counts as resolved. A hit that
-    fails leaves its row pending for the next stage, which is what stops a
-    confident-but-wrong match from ending the cascade. Use
+    Each hit is checked with ``accept`` before it counts as resolved. Where a
+    stage finds several compounds for a value, they are checked best first, and
+    the first accepted one is taken (its ``hit_rank`` says which it was). A row
+    with none stays pending for the next stage, which is what stops a
+    confident-but-wrong match from ending the cascade. A value that several
+    rows share is searched once per stage. Use
     [`mw_within`][provesid.search.mw_within] for the usual molecular-weight
     check.
 
@@ -3293,7 +3202,8 @@ def resolve_cascade(
             ``hit`` is the Search result row and ``row`` the input row, both as
             dicts. Return ``True``, or the names of the checks that passed (they
             are joined into ``validated_by``); return ``False`` or an empty list
-            to reject. When ``None``, any hit carrying an InChIKey is accepted.
+            to reject. When ``None``, the best hit is accepted if it carries an
+            InChIKey, and no other is looked at.
 
             Both dicts come from DataFrame rows, so a missing field is ``NaN``
             rather than ``None`` — and ``bool(NaN)`` is ``True``. Test emptiness
@@ -3364,18 +3274,24 @@ def resolve_cascade(
             continue
 
         queries = [str(rows.at[i, column]).strip() for i in eligible]
-        hits = searcher.search(queries, n_hits=1).reset_index(drop=True)
+        # Without a check there is nothing to choose a lower-ranked hit by.
+        found = searcher.search(
+            list(dict.fromkeys(queries)), n_hits=1 if accept is None else "all"
+        )
+        hits_of: Dict[str, List[Dict[str, Any]]] = {}
+        for hit in found.to_dict("records"):
+            hits_of.setdefault(hit["query"], []).append(hit)
 
         still_pending = []
-        for position, i in enumerate(eligible):
-            hit = hits.iloc[position].to_dict()
-            validated_by = verdict(hit, rows.iloc[i].to_dict())
-            if validated_by is None:
+        for query, i in zip(queries, eligible):
+            row = rows.iloc[i].to_dict()
+            for hit in hits_of.get(query, []):
+                validated_by = verdict(hit, row)
+                if validated_by is not None:
+                    resolved[i] = {**hit, "resolved_by": label, "validated_by": validated_by}
+                    break
+            else:
                 still_pending.append(i)
-                continue
-            hit["resolved_by"] = label
-            hit["validated_by"] = validated_by
-            resolved[i] = hit
 
         eligible_set = set(eligible)
         pending = [i for i in pending if i not in eligible_set] + still_pending

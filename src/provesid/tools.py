@@ -1722,9 +1722,21 @@ def smiles_to_canonical_and_mass(smiles: Optional[str]) -> Tuple[Optional[str], 
         return None, None
 
 
-_FORMULA_TOKEN = re.compile(r"([A-Z][a-z]?)(\d*)")
-# A trailing charge as RDKit writes it, sign first: "C7H5NO5-2".
-_FORMULA_CHARGE = re.compile(r"[+-]\d*$")
+_FORMULA_TOKEN = re.compile(r"([A-Z][a-z]?)(\d*)|([(\[{])|([)\]}])(\d*)")
+# A charge at the end of a formula. Set apart by a space, a caret or brackets,
+# or after "]", the number can come before the sign: "SO4 2-", "SO4(2-)",
+# "[Fe(CN)6]4-". Otherwise only a number after the sign belongs to the charge,
+# as RDKit writes it ("C7H5NO5-2"): the 3 of "C5H9O3-" counts oxygens.
+_FORMULA_CHARGE = re.compile(
+    r"(?:[\s^]+|(?<=\]))(?:\d*[+-]|[+-]\d*)$|\((?:\d*[+-]|[+-]\d*)\)$|[+-]\d*$"
+)
+# "(C6H12N2O)1-7", a polymer: the "-7" is no charge. In "Fe(CN)6-4" it is one,
+# since a range goes up.
+_REPEAT_RANGE = re.compile(r"[)\]}](\d+)-(\d+)$")
+# "Fe2+" is the ion of one iron atom. Of a nonmetal, "N2+" is a charged molecule.
+_METAL_ION = re.compile(
+    r"(?!(?:H|D|T|He|B|C|N|O|F|Ne|Si|P|S|Cl|Ar|As|Se|Br|Kr|Te|I|Xe)\d)([A-Z][a-z]?)\d\+$"
+)
 _ELEMENTS = frozenset(
     Chem.GetPeriodicTable().GetElementSymbol(z) for z in range(1, 119)
 ) | {"D", "T"} if RDKIT_AVAILABLE else frozenset()
@@ -1735,9 +1747,10 @@ def formula_element_counts(formula: Optional[str]) -> Optional[Dict[str, int]]:
 
     Sources write formulas differently --- ChEBI's ``C17H21NO.HCl``, CompTox's
     ``C17H22ClNO``, ``C2H3NaO2.3H2O`` for a hydrate --- so two formulas are
-    compared by their element counts, not their text. Dot-separated parts are
-    summed, each multiplied by a leading count; a trailing charge (``-``,
-    ``+2``) is dropped; deuterium and tritium count as hydrogen.
+    compared by their element counts, not their text. Parts separated by a dot
+    (``.`` or ``·``) are summed, each multiplied by a leading count; brackets
+    are multiplied out; a charge at the end of a part (``-``, ``+2``, `` 2-``)
+    is dropped; deuterium and tritium count as hydrogen.
 
     Args:
         formula: The formula, or None.
@@ -1747,11 +1760,20 @@ def formula_element_counts(formula: Optional[str]) -> Optional[Dict[str, int]]:
         is not a plain formula (``(C2H4O)n``, or ChEBI's ``C4H6O4R2`` for a
         group with two attachment points).
 
+    Note:
+        A charge written straight after an atom count cannot be told from it:
+        ``SO42-`` has 42 oxygens. ``SO4 2-``, ``SO4-2`` and ``SO4(2-)`` are
+        clear.
+
     Examples:
-        >>> formula_element_counts("C17H21NO.HCl") == formula_element_counts("C17H22ClNO")
+        >>> formula_element_counts("C17H21NO·HCl") == formula_element_counts("C17H22ClNO")
         True
         >>> formula_element_counts("C2H3NaO2.3H2O")
         {'C': 2, 'H': 9, 'Na': 1, 'O': 5}
+        >>> formula_element_counts("Al2(SO4)3")
+        {'Al': 2, 'O': 12, 'S': 3}
+        >>> formula_element_counts("SO4 2-"), formula_element_counts("Fe2+")
+        ({'O': 4, 'S': 1}, {'Fe': 1})
         >>> formula_element_counts("C7H5NO5-2") == formula_element_counts("C7H5NO5")
         True
         >>> formula_element_counts("C5H9O3-")
@@ -1762,22 +1784,57 @@ def formula_element_counts(formula: Optional[str]) -> Optional[Dict[str, int]]:
     if is_missing(formula):
         return None
     counts: Counter = Counter()
-    for part in str(formula).replace(" ", "").split("."):
-        part = _FORMULA_CHARGE.sub("", part)
+    for part in re.split(r"[.·•∙⋅]", str(formula).replace("−", "-")):
+        part = part.strip()
+        repeats = _REPEAT_RANGE.search(part)
+        if repeats and int(repeats.group(1)) < int(repeats.group(2)):
+            return None
         multiplier_text = re.match(r"\d*", part).group()
+        body = part[len(multiplier_text):].strip()
+        ion = _METAL_ION.match(body)
+        body = ion.group(1) if ion else _FORMULA_CHARGE.sub("", body)
+        part_counts = _count_bracketed(body.replace(" ", ""))
+        if not part_counts:
+            return None
         multiplier = int(multiplier_text) if multiplier_text else 1
-        body = part[len(multiplier_text):]
-        if not body:
+        for symbol, count in part_counts.items():
+            counts["H" if symbol in ("D", "T") else symbol] += count * multiplier
+    return dict(sorted(counts.items()))
+
+
+def _count_bracketed(body: str) -> Optional[Dict[str, int]]:
+    """Count the atoms of one formula without dots or charge.
+
+    Args:
+        body: The formula, such as ``"Al2(SO4)3"``.
+
+    Returns:
+        Element symbol to atom count, or None when anything in it is not an
+        element, a number or a matching bracket.
+    """
+    # One Counter per bracket that is open, the whole formula at the bottom.
+    levels: List[Counter] = [Counter()]
+    opened: List[str] = []
+    position = 0
+    while position < len(body):
+        token = _FORMULA_TOKEN.match(body, position)
+        if token is None:
             return None
-        tokens = _FORMULA_TOKEN.findall(body)
-        if "".join(symbol + count for symbol, count in tokens) != body:
-            return None
-        for symbol, count in tokens:
+        position = token.end()
+        symbol, count, opening, closing, repeat = token.groups()
+        if symbol:
             if _ELEMENTS and symbol not in _ELEMENTS:
                 return None
-            symbol = "H" if symbol in ("D", "T") else symbol
-            counts[symbol] += (int(count) if count else 1) * multiplier
-    return dict(sorted(counts.items())) if counts else None
+            levels[-1][symbol] += int(count) if count else 1
+        elif opening:
+            opened.append(opening)
+            levels.append(Counter())
+        else:
+            if not opened or opened.pop() + closing not in ("()", "[]", "{}"):
+                return None
+            for inner, number in levels.pop().items():
+                levels[-1][inner] += number * (int(repeat) if repeat else 1)
+    return dict(levels[0]) if not opened else None
 
 
 def structure_formula(smiles: Optional[str]) -> Optional[str]:

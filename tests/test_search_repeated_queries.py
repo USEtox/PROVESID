@@ -6,6 +6,7 @@ values, and the input's extra columns belong to their own rows. Offline, on a
 stub of PubChemID.
 """
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -84,3 +85,44 @@ def test_nothing_is_kept_between_calls(make_search):
     search.search(["50-78-2", "50-78-2"])
     search.search("50-78-2")
     assert stub.asked == ["50-78-2", "50-78-2"]
+
+
+# --- S-9: empty cells -------------------------------------------------------
+
+EMPTY = [None, float("nan"), "", "  ", pd.NA, "nan"]
+
+
+def test_an_empty_value_has_a_row_and_is_not_searched(make_search):
+    """None and NaN were searched as the words "None" and "nan"."""
+    search, stub = make_search()
+    result = search.search(["50-78-2", *EMPTY])
+    assert stub.asked == ["50-78-2"]
+    assert len(result) == 1 + len(EMPTY)
+    assert result["query"].isna().tolist() == [False] + [True] * len(EMPTY)
+    assert result["InChIKey"].notna().tolist() == [True] + [False] * len(EMPTY)
+    assert set(result["foundby"]) == {"CASRN"}
+
+
+def test_an_empty_value_is_not_asked_online(no_installed_datasets, monkeypatch):
+    search = Search("cas", show_progress=False, sources="pubchem", pubchem=_Counting(),
+                    online_fallback=True)
+    monkeypatch.setattr(search, "_online_pool", lambda *a: pytest.fail("asked online"))
+    assert search.search([None])["InChIKey"].isna().all()
+
+
+def test_empty_cells_of_a_table_keep_their_rows(make_search, tmp_path):
+    table = pd.DataFrame({"CAS": ["50-78-2", None, float("nan")], "batch": ["a", "b", "c"]})
+    path = tmp_path / "table.csv"
+    table.to_csv(path, index=False)
+    for source in (table, path):
+        search, stub = make_search()
+        result = search.search(source, column="CAS")
+        assert stub.asked == ["50-78-2"]
+        assert result["batch"].tolist() == ["a", "b", "c"]
+
+
+@pytest.mark.parametrize("container", [tuple, pd.Series, pd.Index, np.array])
+def test_any_sequence_is_a_list_of_queries(make_search, container):
+    """A Series was searched as one query: its printed form."""
+    result = make_search()[0].search(container(["50-78-2", "64-17-5"]))
+    assert result["query"].tolist() == ["50-78-2", "64-17-5"]

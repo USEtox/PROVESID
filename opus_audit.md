@@ -186,6 +186,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - **Location:** `search.py:2496-2561`
 - It repeats the exact text lookups that have just failed, so it returns nothing. The documentation and the `recall` preset present it as similarity search.
 - **Fix:** remove it from `PRESETS["recall"]` and the documentation until a fingerprint index exists.
+- **Done 2026-12-31.** The code and the `similarity_threshold` argument are removed too.
 
 ### S-7 [HIGH] Ring and open-chain sugars are treated as rival compounds [run]
 - **Location:** `search.py:3455-3555`
@@ -203,6 +204,7 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - **Location:** `tools.py:1525-1584`
 - `SO4 2-` gives 42 oxygens. `Fe2+` gives two iron atoms. `Ca(OH)2`, `Al2(SO4)3` and `C17H21NO·HCl` give `None`.
 - **Fix:** remove the charge before the spaces, treat `·` as `.`, and support brackets.
+- **Done 2026-12-31.** `SO42-`, with nothing between count and charge, still reads as 42 oxygens: the text does not say which it is. The databases rarely use these notations. A sample of 217,178 ChEBI, CompTox and PubChem formulas, with all unusual ones among those read, gave another result for 3, so this matters for formulas in your own tables.
 
 ### S-6 [HIGH] `strip_salts(extra_smarts=...)` drops the default salts [run]
 - **Location:** `search.py:517-519`
@@ -225,11 +227,12 @@ Neon has accepted all of these. They are kept so that the claims are not carried
 - `None` and `NaN` in a list are searched as the words "None" and "nan". In a DataFrame, `NaN` reaches the clients as a float and logs errors [run].
 - `resolve_cascade` tries only the top hit per stage, and does not remove duplicate queries [read].
 - `enrich` with `validate=` raises a clear error. This is a missing feature, not a crash [run].
+- **Done 2026-12-31** for the first two points. `enrich` with `validate=` is unchanged. A Series, tuple or array of queries was searched as one query; that is fixed too.
 
 ### S-8 [MEDIUM] `check_CASRN` accepts malformed numbers [run]
 - **Location:** `utils.py:18-57`
 - `00-00-0`, `1-0-2`, `000050-00-0`, an 8-digit first block and Arabic-Indic digits all pass. `None` raises `AttributeError`.
-- **Fix:** require a string matching `[1-9][0-9]{1,6}-[0-9]{2}-[0-9]` before the check digit.
+- **Fix:** require a string matching `[1-9][0-9]{1,6}-[0-9]{2}-[0-9]` before the check digit. **Done 2026-12-31.** The installed PubChemID database has 114 such numbers among 1,354,985 (`00-00-0`, `001-01-4`); they disappear when it is next built.
 
 ### S-10 [MEDIUM] Smaller defects in search [read]
 1. `_resolve_inchi` asks ChEMBL by SMILES, not by InChIKey.

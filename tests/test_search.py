@@ -447,10 +447,6 @@ class TestSearchInit:
         s = Search(show_progress=False)
         assert s.fuzzy is False
 
-    def test_similarity_threshold_default_zero(self):
-        s = Search(show_progress=False)
-        assert s.similarity_threshold == 0.0
-
     def test_inchikey_skeleton_default_false(self):
         s = Search(show_progress=False)
         assert s.inchikey_skeleton is False
@@ -955,10 +951,10 @@ class TestResolveFormula:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestConfidenceScoring:
-    def _search_with_method(self, method, consensus=1.0, fuzzy_score=None, tanimoto=None):
+    def _search_with_method(self, method, consensus=1.0, fuzzy_score=None):
         s = Search(show_progress=False)
         return s._compute_confidence(
-            method, consensus, fuzzy_score=fuzzy_score, tanimoto=tanimoto
+            method, consensus, fuzzy_score=fuzzy_score
         )
 
     def test_exact_inchikey_high_confidence(self):
@@ -1020,10 +1016,6 @@ class TestConfidenceScoring:
             assert self._search_with_method(
                 "fuzzy_name", consensus=1.0, fuzzy_score=score
             ) < exact
-
-    def test_tanimoto_scaled(self):
-        c = self._search_with_method("tanimoto", consensus=1.0, tanimoto=1.0)
-        assert c == pytest.approx(0.85)
 
     def test_consensus_modulation(self):
         """Same match method with different consensus yields different confidence."""

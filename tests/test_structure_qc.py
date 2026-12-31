@@ -153,11 +153,22 @@ class TestIdentity:
         ("C10H15O3", "C10H15O3-"),
         ("C7H5NO5", "C7H5NO5-2"),
         ("C2H3NaO2.3H2O", "C2H9NaO5"),
+        # Charges: "SO4 2-" had 42 oxygens and "Fe2+" two iron atoms.
+        ("SO4 2-", "SO4"), ("SO4-2", "SO4"), ("SO4(2-)", "SO4"), ("SO4^2-", "SO4"),
+        ("Fe2+", "Fe"), ("Fe+2", "Fe"), ("2 Na+ . S 2-", "Na2S"),
+        ("[Fe(CN)6]4-", "C6FeN6"), ("Fe(CN)6-4", "C6FeN6"), ("[NH4]2SO4", "H8N2SO4"),
+        # A number before a sign still counts atoms where it can.
+        ("N3-", "N3"), ("I3-", "I3"), ("O2+", "O2"), ("C6H5O7-3", "C6H5O7"),
+        # Brackets and the raised dot gave None.
+        ("Ca(OH)2", "CaO2H2"), ("Al2(SO4)3·18H2O", "Al2S3O30H36"),
+        ("C17H21NO·HCl", "C17H22ClNO"), ("K4[Fe(CN)6] . 3H2O", "C6H6FeK4N6O3"),
     ])
     def test_formula_notations_compare_by_element_counts(self, left, right):
         assert formula_element_counts(left) == formula_element_counts(right)
 
-    @pytest.mark.parametrize("formula", ["(C2H4O)n", "C4H6O4R2", "", None, "C6H12O6x"])
+    @pytest.mark.parametrize("formula", [
+        "(C2H4O)n", "C4H6O4R2", "", None, "C6H12O6x", "(C6H12N2O)1-7.C13H22N6O7",
+        "Ca(OH2", "CaOH)2", "Ca(OH]2", "()", "C6H6.", "-"])
     def test_formulas_that_are_not_plain_do_not_compare(self, formula):
         assert formula_element_counts(formula) is None
 

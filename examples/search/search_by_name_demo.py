@@ -25,8 +25,8 @@ print(
 # ── fuzzy name search ─────────────────────────────────────────────────────────
 names_fuzzy = ["aspirine", "kafein", "ethaanol"]  # deliberate misspellings
 
-print("\n=== Fuzzy name search (similarity_threshold=0.7) ===")
-s_fuzzy = Search("name", fuzzy=True, similarity_threshold=0.7, show_progress=True)
+print("\n=== Fuzzy name search ===")
+s_fuzzy = Search("name", fuzzy=True, show_progress=True)
 df_fuzzy = s_fuzzy.search(names_fuzzy)
 print(
     df_fuzzy[["query", "name", "CASRN", "confidence", "match_method", "match_score"]]

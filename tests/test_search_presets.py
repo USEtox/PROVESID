@@ -84,7 +84,6 @@ def test_on_conflict_is_validated():
 def test_recall_widens_every_way():
     s = Search("name", preset="recall")
     assert s.fuzzy and s.inchikey_skeleton
-    assert s.similarity_threshold == 0.7
     assert s.n_hits == "all"
     assert "zeropm" in s._SOURCE_KEYS
 

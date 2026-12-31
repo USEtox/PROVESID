@@ -262,6 +262,12 @@ def test_molecular_weight_of_a_bad_formula_is_none(formula):
 @pytest.mark.unit
 def test_only_compounds_with_a_valid_cas_number_are_in_scope(built):
     assert not check_CASRN("50-78-3")
+    # Right check digit, wrong form. All of these used to pass.
+    for malformed in ("00-00-0", "1-0-2", "000050-00-0", "12345678-90-8", "٥٠-٧٨-٢",
+                      "50-78-2\n", None, 50782, float("nan")):
+        assert not check_CASRN(malformed)
+    assert check_CASRN("1383812-08-7") == check_CASRN("10-00-9") is False
+    assert check_CASRN("7732-18-5") and check_CASRN("1000413-72-8")
     cids = [row[0] for row in _query(built, "SELECT cid FROM compounds ORDER BY cid")]
     assert cids == [702, 2244, 71583]
     for table in ("cas_numbers", "synonyms", "xrefs"):

@@ -3,7 +3,7 @@
 **Date:** 2026-12-31
 **Author:** Ali A Eftekhari + Claude Code
 **Source:** `opus_audit.md` (revision 3)
-**Status:** In progress. Steps 0 to 3 done 2026-12-31; step 4 is next
+**Status:** In progress. Steps 0 to 4 done 2026-12-31; step 5 is next
 
 IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommendations are taken as decided.
 
@@ -24,7 +24,7 @@ IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommend
 3. **Property parser** (done)
    - P-1, P-2 and P-11, then P-3 to P-12, checked against a stored sample of real PubChem statements.
    - A decomposition or sublimation temperature goes in a new `process` field, never in the boiling point.
-4. **Clients and databases**
+4. **Clients and databases** (done, in three commits)
    - O-1 to O-4, Z-1, Z-2, D-2, T-1 (exact class names), S-5, S-8 and S-9.
    - S-3: remove the Tanimoto fallback from code, `recall` preset and docs.
    - O-1 changes PubChem SMILES and SDF requests from GET to POST; the returned data stays the same.

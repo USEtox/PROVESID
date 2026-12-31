@@ -336,6 +336,39 @@ class TestResolveCascade:
         assert out["provesid_resolved_by"].tolist() == ["cas", "none"]
         assert out["provesid_validated_by"].tolist() == ["inchikey", ""]
 
+    def test_a_value_shared_by_rows_is_searched_once(self):
+        df = pd.DataFrame({"CAS": ["64-17-5", "71-43-2", " 64-17-5"]})
+        by_cas = FakeSearch({"64-17-5": ETHANOL, "71-43-2": BENZENE})
+
+        out = resolve_cascade(df, [("cas", by_cas, "CAS")])
+
+        assert by_cas.calls == [["64-17-5", "71-43-2"]]
+        assert out["provesid_name"].tolist() == ["ethanol", "benzene", "ethanol"]
+
+    def test_the_best_accepted_hit_is_taken_for_each_row(self):
+        """The second compound was never looked at, and the row left pending.
+
+        Both rows name the same thing; each row's own structure decides.
+        """
+        class TwoHits(FakeSearch):
+            def search(self, queries, *, n_hits=None, **_kwargs):
+                assert n_hits == "all"
+                self.calls.append(list(queries))
+                return pd.DataFrame([
+                    {**dict.fromkeys(OUTPUT_COLUMNS), "query": query, "hit_rank": rank, **hit}
+                    for query in queries for rank, hit in enumerate([ETHANOL, BENZENE])
+                ])
+
+        df = pd.DataFrame({"name": ["x", "x", "x"], "SMILES": ["c1ccccc1", "OCC", "C"]})
+        by_name = TwoHits({})
+
+        out = resolve_cascade(df, [("name", by_name, "name")], accept=mw_within(0.5))
+
+        assert by_name.calls == [["x"]]
+        assert out["provesid_name"].fillna("").tolist() == ["benzene", "ethanol", ""]
+        assert out["provesid_hit_rank"].tolist()[:2] == [1, 0]
+        assert out["provesid_resolved_by"].tolist() == ["name", "name", "none"]
+
     def test_accept_rejecting_a_hit_keeps_the_row_pending(self):
         """A contradictory identifier must not end the cascade.
 

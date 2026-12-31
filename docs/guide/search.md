@@ -78,7 +78,7 @@ three named settings, `Search.PRESETS`:
 |---|---|---|
 | `"balanced"` | nothing: the constructor's defaults | general use |
 | `"strict"` | `min_source_support=2`, `on_conflict="refuse"` | tables where a wrong structure costs more than a missing one |
-| `"recall"` | `fuzzy`, `inchikey_skeleton`, `similarity_threshold=0.7`, `sources="all"`, `n_hits="all"` | finding candidates to review by hand |
+| `"recall"` | `fuzzy`, `inchikey_skeleton`, `sources="all"`, `n_hits="all"` | finding candidates to review by hand |
 
 ```python
 Search.PRESETS["strict"]                          # a plain dict: inspect it
@@ -150,6 +150,9 @@ available, the dataset files they read (`dataset_versions`: path, size,
 modification time and release of each, ChEBI's index format, and the provesid
 version), and the online-fallback counts, so a saved result says how it was
 produced.
+
+An empty query (`None`, `NaN` or a blank string) is not searched. It keeps its
+row, with `None` as its `query`.
 
 ## Structure quality
 
@@ -255,7 +258,7 @@ cefquinome. A *conflict* is a different compound as the best answer of an
 independent database — not a salt, solvate, charge state or stereoisomer of
 this one (they compare by the InChIKey skeleton of their largest fragment,
 neutralised and in RDKit's canonical tautomer), not
-a lower-ranked alternative, and not a fuzzy, Tanimoto or formula match, whose
+a lower-ranked alternative, and not a fuzzy or formula match, whose
 results are alternatives by design. The confidence of a contested row is
 multiplied by its share of the independent databases behind the two readings:
 a one-against-one split halves it, two against one keeps two thirds.
@@ -314,7 +317,6 @@ $$
 | DTXSID | 0.90 |
 | Exact name | 0.80 |
 | InChIKey skeleton | 0.75 |
-| Tanimoto similarity | Tanimoto × 0.85 |
 | Fuzzy name | rapidfuzz ratio × 0.80 |
 | Formula | 0.30 |
 

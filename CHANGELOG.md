@@ -205,6 +205,36 @@ The databases, from step 4 of the same plan.
 - `PubChemID.get_all_by_cas()`: every compound with a CAS number, for the
   13,284 that have several (D-2). `get_by_cas` returns the first of them.
 
+Search and its helpers, from step 4 of the same plan.
+
+### Removed
+
+- **`similarity_threshold` of `Search` (S-3)**, and with it the match method
+  `"tanimoto"` and its place in the `"recall"` preset. The fallback repeated
+  the exact lookups that had just failed, so it never found anything. For a
+  similarity search, use `PubChemAPI.similarity_search`.
+
+### Fixed
+
+- **Empty cells were searched (S-9).** `None` and `NaN` were looked up as the
+  words "None" and "nan". An empty value has a row without a result, with None
+  as its `query`, and no source is asked.
+- **A Series, tuple or array of queries was searched as one query**, its
+  printed form. Each value is a query now.
+- **Formulas with a charge or brackets were misread (S-5).** `SO4 2-` had 42
+  oxygens and `Fe2+` two iron atoms; `Ca(OH)2`, `Al2(SO4)3` and
+  `C17H21NO·HCl` could not be read. This concerns `formula_element_counts` and
+  `Search(validate={"formula": ...})`.
+- **`check_CASRN` accepted malformed numbers (S-8)**, such as `00-00-0` and
+  `000050-00-0`, and raised an error for `None`. It returns False for both.
+
+### Changed
+
+- `resolve_cascade` with `accept=` checks every compound a stage finds, best
+  first, and takes the first accepted one; only the best was checked before.
+  `hit_rank` says which it was. A value that several rows share is searched
+  once per stage.
+
 Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 

@@ -292,6 +292,46 @@ and 8 are no longer a conflict.
   from `provesid` or `provesid.parents`, not from `provesid.search`.
 - `polars` is no longer a dependency. It was never used.
 
+Downloads and requests, from step 6 of the same plan.
+
+### Fixed
+
+- **A resumed download could join two versions of a file (I-1).** The size,
+  `ETag` and `Last-Modified` the server gave are kept beside a partial
+  download, and it starts over when the file has changed since. ZeroPM was
+  exposed: its URL follows a branch, 0.0.3 and 0.0.4 have the same size, and
+  the check after the download only asked for a readable database. A partial
+  left by an earlier version of PROVESID is downloaded again.
+- **A partial download that was already complete was deleted (I-1)** and
+  fetched again. It is checked and used.
+- `datasets.fetch(progress=False)` still drew progress bars (I-1).
+- ZeroPM 0.0.10 would have counted as older than 0.0.4 (I-1).
+- `datasets.status()`, `plan()`, `missing()` and the clients with
+  `auto_download=False` failed with `PermissionError` where the data directory
+  did not exist and could not be created (I-1). Only a download creates it now.
+- `Retry-After: inf` blocked a host for the rest of the process (I-2). It is
+  ignored, as are `nan` and negative values, and no hold lasts longer than a
+  day.
+- The exception after several attempts could describe an earlier one (I-2): a
+  timeout followed by a 500 was reported as a timeout.
+- `host_limiter("host:443")` used `443` as the host (I-2).
+- **Requests were paced by the computer's clock**, which can jump, under WSL
+  for one. A jump back made the next request wait for as long as the jump; a
+  jump forward skipped the pause.
+
+### Added
+
+- `progress=` on `PubChemID`, `CompToxID`, `ChebiSDF`, `CheMBL` and `ZeroPM`,
+  on `PubChemID.download_database` and on `CheMBL.build_from_mysql_dump`.
+
+### Changed
+
+- `numpy` is no longer listed as a dependency. PROVESID does not import it, and
+  pandas installs it.
+- The tests that contact a live service are marked `api`, so
+  `pytest -m "not api"` runs without a network. The test header names the
+  databases used.
+
 Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 

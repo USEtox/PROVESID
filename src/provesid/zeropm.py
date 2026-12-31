@@ -138,6 +138,7 @@ class ZeroPM(SQLiteClient):
         data_dir: Optional[str] = None,
         db_path: Optional[str] = None,
         redownload: bool = False,
+        progress: bool = True,
     ):
         """
         Initialize connection to the ZeroPM SQLite database.
@@ -156,6 +157,8 @@ class ZeroPM(SQLiteClient):
             Full path to a database file. Overrides ``db_name``/``data_dir``.
         redownload : bool, optional
             If True, force re-download when ``auto_download`` is enabled.
+        progress : bool, optional
+            Show a progress bar while downloading (default: True)
 
         Raises
         ------
@@ -175,13 +178,14 @@ class ZeroPM(SQLiteClient):
         """
         self.logger = logging.getLogger(__name__)
         if db_path is None:
-            self.path = data_dir or user_dataset_path()
+            self.path = data_dir or user_dataset_path(ensure_exists=False)
             self.db_path = os.path.join(self.path, db_name)
         else:
             self.db_path = os.path.abspath(os.path.expanduser(db_path))
             self.path = os.path.dirname(self.db_path)
 
         self.db_url = db_url or self.DEFAULT_DB_URL
+        self.progress = progress
 
         needs_download = redownload or not os.path.exists(self.db_path)
 
@@ -275,6 +279,7 @@ class ZeroPM(SQLiteClient):
             download_url,
             self.db_path,
             verify=must_be_a_database,
+            progress=self.progress,
             description="ZeroPM database",
             log=self.logger,
         )

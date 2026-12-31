@@ -117,12 +117,9 @@ def main(argv=None) -> int:
 
     kwargs = dict(identifier_type="name", show_progress=True)
     if args.all_sources:
-        # Pass no clients so Search lazily builds all 5 from local data.
-        pass
+        kwargs.update(comptox=comptox, sources="all")
     else:
-        # CompTox-only: pass comptox, force the rest off.
-        kwargs.update(comptox=comptox, chebi=None, pubchem=None,
-                      zeropm=None, chembl=None)
+        kwargs.update(comptox=comptox, sources=["comptox"])
     if args.tuned:
         kwargs.update(fuzzy=True, use_opsin=True, top_k_per_source=10,
                       fuzzy_score_cutoff=70.0)

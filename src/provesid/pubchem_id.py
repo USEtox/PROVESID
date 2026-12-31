@@ -342,6 +342,7 @@ class PubChemID(SQLiteClient):
         redownload: bool = False,
         api: Optional['PubChemAPI'] = None,
         source: str = "ftp",
+        progress: bool = True,
     ):
         """
         Initialize PubChemID database connection.
@@ -371,6 +372,8 @@ class PubChemID(SQLiteClient):
                 on top of the download time. ``"zenodo"`` downloads a 2.2 GB
                 prebuilt copy. It describes an acquisition, not a file: a
                 database already on disk is opened whichever way it was made.
+            progress (bool): Show progress bars while downloading and building.
+                Default is True.
 
         Raises:
             ValueError: If ``source`` is not one of
@@ -394,10 +397,11 @@ class PubChemID(SQLiteClient):
         self.logger = logging.getLogger(__name__)
         self.source = self._validate_source(source)
         self.db_url = db_url or self.DEFAULT_DB_URL
+        self.progress = progress
         self._api = api
 
         if db_path is None:
-            base_dir = data_dir or user_dataset_path()
+            base_dir = data_dir or user_dataset_path(ensure_exists=False)
             db_path = os.path.join(base_dir, self.DEFAULT_DB_NAME)
 
         self.db_path = os.path.abspath(os.path.expanduser(db_path))
@@ -455,11 +459,11 @@ class PubChemID(SQLiteClient):
             from .pubchem_ftp import build_pubchem_id_db
 
             self.logger.info("Building the PubChem ID database from PubChem's FTP site")
-            build_pubchem_id_db(self.db_path, force=force)
+            build_pubchem_id_db(self.db_path, force=force, progress=self.progress)
         else:
             self.logger.info("Downloading the PubChem ID database from Zenodo")
             self.download_database(db_path=self.db_path, zenodo_url=self.db_url,
-                                   force=force)
+                                   force=force, progress=self.progress)
 
     def _available_offline_properties(self) -> Dict[str, str]:
         """
@@ -481,6 +485,7 @@ class PubChemID(SQLiteClient):
         db_path: Optional[str] = None,
         zenodo_url: Optional[str] = None,
         force: bool = False,
+        progress: bool = True,
     ) -> str:
         """
         Download PubChem ID database from Zenodo --- the ``source="zenodo"`` route.
@@ -501,6 +506,7 @@ class PubChemID(SQLiteClient):
             zenodo_url (str, optional): URL to download from. If None, uses default Zenodo URL.
                                        Format: https://zenodo.org/record/XXXXXX/files/pubchem_id.db
             force (bool): If True, overwrite an existing local database file.
+            progress (bool): Show a progress bar. Default is True.
 
         Returns:
             (str): Path to the downloaded database file
@@ -526,7 +532,7 @@ class PubChemID(SQLiteClient):
 
         if db_path is None:
             db_path = os.path.join(
-                user_dataset_path(),
+                user_dataset_path(ensure_exists=False),
                 PubChemID.DEFAULT_DB_NAME,
             )
         else:
@@ -557,6 +563,7 @@ class PubChemID(SQLiteClient):
             zenodo_url or PubChemID.DEFAULT_DB_URL,
             db_path,
             verify=must_be_the_compounds_database,
+            progress=progress,
             description="PubChem ID database",
             log=logger,
         )

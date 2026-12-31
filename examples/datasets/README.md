@@ -62,9 +62,10 @@ which leaves the destination untouched if it fails:
 A file rejected by its checksum or by `verify` is deleted: it is already
 complete, so resuming it would fail the same check again. A transfer that
 merely stopped is kept, and the next call continues from it — but only if it
-came from the same URL, which is recorded in a `.part.source` marker beside it.
-A partial left by some other download is discarded rather than spliced onto
-this one.
+is the beginning of the file the server has now. The URL, and the size, `ETag`
+and `Last-Modified` the server gave, are recorded in a `.part.source` marker
+beside it. A partial left by some other download, or by a file that has been
+replaced since, is discarded rather than spliced onto this one.
 
 ## Rejecting a bad file before it lands
 

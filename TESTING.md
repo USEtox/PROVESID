@@ -9,6 +9,23 @@ workflow in this repository deploys the documentation.
 python -m pytest tests/ -v
 ```
 
+### Without a Network, or Without the Slow Tests
+
+```bash
+python -m pytest tests/ -m "not api"
+python -m pytest tests/ -m "not slow"
+```
+
+A test that contacts a live service must carry the `api` marker:
+`tests/conftest.py` refuses outside connections to every other test, and fails
+it. `integration` implies `api`, so `-m "not api"` also leaves out some tests
+that only need the databases.
+
+The tests read the databases in `src/provesid/data`, unless
+`PROVESID_DATA_DIR` names another directory. These can be older than the
+installed ones, and counts and names change with the release, so the header of
+the run lists each file with its size and date.
+
 ### Including the CAS Common Chemistry Tests
 
 The CAS tests need an API key and are skipped without one. Provide it in any of

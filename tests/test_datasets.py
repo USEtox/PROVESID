@@ -17,6 +17,7 @@ stub would let us get wrong.
 
 import hashlib
 import http.server
+import json
 import os
 import threading
 
@@ -54,6 +55,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         which is what a server without resumption support does.
     ``corrupt``
         Serve a byte-for-byte wrong file of the right length.
+    ``headers``
+        Extra headers for every answer, such as an ``ETag``.
+    ``replacement``
+        Serve these bytes instead: the file has changed on the server.
+    ``sized_416``
+        Give the file's size with a 416, as GitHub does and the EBI and NCBI
+        servers do not.
     """
 
     def log_message(self, *args):
@@ -62,6 +70,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     @property
     def plan(self):
         return self.server.plan
+
+    def end_headers(self):
+        for name, value in self.plan.get("headers", {}).items():
+            self.send_header(name, value)
+        super().end_headers()
 
     def do_GET(self):
         if self.path.endswith(".md5"):
@@ -82,6 +95,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
 
         payload = bytes(len(PAYLOAD)) if self.plan.get("corrupt") else PAYLOAD
+        payload = self.plan.get("replacement", payload)
 
         start = 0
         requested = self.headers.get("Range")
@@ -89,6 +103,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             start = int(requested.split("=")[1].split("-")[0])
             if start >= len(payload):
                 self.send_response(416)
+                if self.plan.get("sized_416"):
+                    self.send_header("Content-Range", f"bytes */{len(payload)}")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
@@ -116,7 +132,8 @@ def server():
     """A localhost HTTP server whose ``plan`` the test can rewrite."""
     httpd = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
     httpd.plan = {}
-    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    # A short poll, because shutdown() waits for it after every test.
+    thread = threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     httpd.url = f"http://127.0.0.1:{httpd.server_port}/payload.bin"
     yield httpd
@@ -154,6 +171,14 @@ class TestAPlainDownload:
 
 # ── Resumption, which is the point of the module ─────────────────────────────
 
+def leave_partial(dest, url, content, **recorded):
+    """What an interrupted download leaves: the bytes, and what they are from."""
+    with open(dest + PART_SUFFIX, "wb") as handle:
+        handle.write(content)
+    with open(dest + SOURCE_SUFFIX, "w") as handle:
+        json.dump({"url": url, **recorded}, handle)
+
+
 class TestResumption:
 
     def test_an_interrupted_transfer_continues_from_disk(self, server, dest):
@@ -188,15 +213,13 @@ class TestResumption:
         assert open(dest, "rb").read() == PAYLOAD
 
     def test_a_leftover_part_file_is_resumed_not_restarted(self, server, dest):
-        open(dest + PART_SUFFIX, "wb").write(PAYLOAD[:30_000])
-        open(dest + SOURCE_SUFFIX, "w").write(server.url)
+        leave_partial(dest, server.url, PAYLOAD[:30_000])
         download_file(server.url, dest, progress=False)
         assert open(dest, "rb").read() == PAYLOAD
         assert server.plan["requests"] == ["bytes=30000-"]
 
     def test_resume_false_discards_what_is_on_disk(self, server, dest):
-        open(dest + PART_SUFFIX, "wb").write(PAYLOAD[:30_000])
-        open(dest + SOURCE_SUFFIX, "w").write(server.url)
+        leave_partial(dest, server.url, PAYLOAD[:30_000])
         download_file(server.url, dest, progress=False, resume=False)
         assert open(dest, "rb").read() == PAYLOAD
         assert server.plan["requests"] == [None]
@@ -205,8 +228,7 @@ class TestResumption:
         self, server, dest
     ):
         """Answering 200 to a Range request means the bytes start at zero."""
-        open(dest + PART_SUFFIX, "wb").write(PAYLOAD[:30_000])
-        open(dest + SOURCE_SUFFIX, "w").write(server.url)
+        leave_partial(dest, server.url, PAYLOAD[:30_000])
         server.plan["ignore_range"] = True
         download_file(server.url, dest, progress=False)
         assert open(dest, "rb").read() == PAYLOAD
@@ -217,8 +239,8 @@ class TestResumption:
         Only PubChem's FTP mirror publishes a checksum; the Zenodo downloads
         have no backstop, so the URL a partial came from is recorded beside it.
         """
-        open(dest + PART_SUFFIX, "wb").write(b"bytes from some other dataset")
-        open(dest + SOURCE_SUFFIX, "w").write("http://example.invalid/other.bin")
+        leave_partial(dest, "http://example.invalid/other.bin",
+                      b"bytes from some other dataset")
         download_file(server.url, dest, progress=False)
         assert open(dest, "rb").read() == PAYLOAD
         assert server.plan["requests"] == [None]
@@ -230,16 +252,46 @@ class TestResumption:
         assert open(dest, "rb").read() == PAYLOAD
         assert server.plan["requests"] == [None]
 
+    def test_a_marker_that_holds_only_the_url_is_not_enough(self, server, dest):
+        """Versions up to 0.9.0 wrote that; the file could have changed since."""
+        open(dest + PART_SUFFIX, "wb").write(PAYLOAD[:30_000])
+        open(dest + SOURCE_SUFFIX, "w").write(server.url)
+        download_file(server.url, dest, progress=False)
+        assert open(dest, "rb").read() == PAYLOAD
+        assert server.plan["requests"] == [None]
+
     def test_the_marker_is_removed_once_the_file_is_in_place(self, server, dest):
         download_file(server.url, dest, progress=False)
         assert not os.path.exists(dest + SOURCE_SUFFIX)
 
     def test_a_part_file_longer_than_the_resource_starts_over(self, server, dest):
         """HTTP 416: what is on disk cannot be a prefix of what is offered."""
-        open(dest + PART_SUFFIX, "wb").write(PAYLOAD + b"extra")
-        open(dest + SOURCE_SUFFIX, "w").write(server.url)
+        leave_partial(dest, server.url, PAYLOAD + b"extra", size=len(PAYLOAD))
         download_file(server.url, dest, progress=False, backoff=0)
         assert open(dest, "rb").read() == PAYLOAD
+
+    @pytest.mark.parametrize("sized_416", [True, False])
+    def test_a_complete_part_file_is_used_not_downloaded_again(
+        self, server, dest, sized_416
+    ):
+        """
+        What a run leaves when it stops between the last byte and the rename.
+
+        The server answers 416, because nothing is left to send, and the
+        complete file used to be deleted.
+        """
+        server.plan["sized_416"] = sized_416
+        leave_partial(dest, server.url, PAYLOAD, size=len(PAYLOAD))
+        download_file(server.url, dest, progress=False, backoff=0)
+        assert open(dest, "rb").read() == PAYLOAD
+        assert server.plan["requests"] == [f"bytes={len(PAYLOAD)}-"]
+
+    def test_a_complete_part_file_is_still_checked(self, server, dest):
+        leave_partial(dest, server.url, bytes(len(PAYLOAD)), size=len(PAYLOAD))
+        with pytest.raises(DownloadError, match="Checksum mismatch"):
+            download_file(server.url, dest, progress=False, backoff=0,
+                          expected_md5=PAYLOAD_MD5)
+        assert not os.path.exists(dest)
 
     def test_several_interruptions_still_converge(self, server, dest):
         """Each attempt makes progress, so a flaky link finishes eventually."""
@@ -254,6 +306,63 @@ class TestResumption:
         assert len(offsets) == 4
         assert offsets == sorted(offsets)
         assert offsets[0] == 0 and offsets[-1] > 0
+
+
+class TestTheRemoteFileChanged:
+    """
+    ZeroPM's URL follows a branch, so the file behind it can be replaced while
+    a partial download waits on disk. Continuing it would join the beginning
+    of one database to the end of another, of the same length: ZeroPM 0.0.3 and
+    0.0.4 are both 459,968,512 bytes.
+    """
+
+    NEW = PAYLOAD[::-1]
+
+    @pytest.mark.parametrize("before,after", [
+        ({"ETag": '"one"'}, {"ETag": '"two"'}),
+        ({"Last-Modified": "Thu, 17 Dec 2026 17:24:27 GMT"},
+         {"Last-Modified": "Thu, 24 Dec 2026 17:24:27 GMT"}),
+    ])
+    def test_the_partial_is_not_continued(self, server, dest, before, after):
+        server.plan.update(headers=before, cut_after=[40_000])
+        with pytest.raises(DownloadError):
+            download_file(server.url, dest, progress=False, max_retries=0,
+                          chunk_size=8192)
+        assert os.path.getsize(dest + PART_SUFFIX) > 0
+
+        server.plan.update(headers=after, replacement=self.NEW)
+        download_file(server.url, dest, progress=False, backoff=0)
+        assert open(dest, "rb").read() == self.NEW
+
+    def test_a_change_between_two_attempts_is_noticed(self, server, dest, monkeypatch):
+        """The retry inside one call resumes too, so it needs the same check."""
+        server.plan.update(headers={"ETag": '"one"'}, cut_after=[40_000])
+
+        def replace_the_file(seconds):
+            server.plan.update(headers={"ETag": '"two"'}, replacement=self.NEW)
+
+        monkeypatch.setattr("provesid.datasets.time.sleep", replace_the_file)
+        download_file(server.url, dest, progress=False, chunk_size=8192)
+        assert open(dest, "rb").read() == self.NEW
+
+    def test_another_size_is_enough(self, server, dest):
+        leave_partial(dest, server.url, PAYLOAD[:30_000], size=len(PAYLOAD))
+        server.plan["replacement"] = PAYLOAD + b"more"
+        download_file(server.url, dest, progress=False, backoff=0)
+        assert open(dest, "rb").read() == PAYLOAD + b"more"
+
+    def test_an_etag_outranks_last_modified(self, server, dest):
+        """
+        GitHub gives the time of the request as ``Last-Modified``. If that
+        counted, no ZeroPM download could ever be resumed.
+        """
+        leave_partial(dest, server.url, PAYLOAD[:30_000], etag='"one"',
+                      last_modified="Thu, 17 Dec 2026 17:24:27 GMT")
+        server.plan["headers"] = {"ETag": '"one"',
+                                  "Last-Modified": "Thu, 31 Dec 2026 22:48:03 GMT"}
+        download_file(server.url, dest, progress=False)
+        assert open(dest, "rb").read() == PAYLOAD
+        assert server.plan["requests"] == ["bytes=30000-"]
 
 
 # ── Retry, and giving up ─────────────────────────────────────────────────────

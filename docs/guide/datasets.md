@@ -47,13 +47,16 @@ moment of the install. `datasets.human_bytes` formats any of them.
   while ChEMBL unpacks, up to ~38 GiB of free disk. That has to be asked for
   by name.
 - **Every transfer resumes.** An interrupted download leaves a `.part` file
-  that the next `fetch` continues with an HTTP `Range` request. A file is
+  that the next `fetch` continues with an HTTP `Range` request, unless the file
+  on the server has changed since; then it starts again. A file is
   checked against the MD5 its server publishes, where it publishes one, and
   against the size the server declared, before it is moved into place, so a
   failed download never replaces a good database.
 - **`fetch` skips what is present.** Calling it again on the same list is
   cheap. `force=True` downloads again; for ChEMBL that means the current
   release, which may be newer than the one installed.
+- **`progress=False`** draws no progress bars, for a log file or a batch job.
+  The five clients take it too.
 - **`remove(..., dry_run=True)`** lists the files it would delete, including
   the partial downloads and build leftovers each dataset can leave behind.
 
@@ -68,6 +71,9 @@ elsewhere, such as a larger disk:
 ```bash
 export PROVESID_DATA_DIR=/data/provesid
 ```
+
+The directory is created by the first download. Looking for a database never
+creates it, so `datasets.status()` and `Search` also run on a read-only system.
 
 Every client and every `datasets` function also takes `data_dir=`. The data
 directory holds data you would have to download again. Chebifier's

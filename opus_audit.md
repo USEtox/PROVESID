@@ -480,11 +480,13 @@ The maintainer has decided that the cache is not a priority and can go for onlin
 - `fetch(progress=False)` has no effect.
 - ZeroPM `0-0-10` would sort below `0-0-4` [run].
 - On a read-only system without a data directory, `datasets.status()`, `ChebiSDF()` and `Search` fail with `OSError`. Do not create the directory when only reading (**Low**) [Neon].
+- **Done 2026-12-31**, all five. A partial download is compared with the server's size and `ETag`. `Last-Modified` counts only without an `ETag`: GitHub, which serves ZeroPM, gives the time of the request there. ZeroPM 0.0.3 and 0.0.4 have the same size, so the size alone would not do. Resuming and a complete `.part` were tried on small files at EBI and NCBI; for ZeroPM only the headers were compared.
 
 ### I-2 [MEDIUM] HTTP [run unless marked]
 - `Retry-After: inf` is accepted, which blocks a host for the rest of the process. `nan` and negative values become 0.
 - Timeout and throttling flags are not reset between attempts, so the final error can have the wrong type [read].
 - `host_limiter("host:443")` uses `443` as the host. No caller in the package was seen passing that form (**Low**).
+- **Done 2026-12-31**, all three. A hold is also limited to one day, since a very large number did the same as `inf`. Requests are paced with a clock that cannot jump.
 
 ### I-3 [MEDIUM] Packaging and tests
 - `chembl-structure-pipeline`, `polars` and `numpy` are required but never imported in `src/provesid` [run]. Drop `polars`. `chembl-structure-pipeline` becomes used with S-11.
@@ -494,6 +496,7 @@ The maintainer has decided that the cache is not a priority and can go for onlin
 - `tests/test_pubchem_id_quick.py` contains no tests [run].
 - `scripts/validate_name_search.py` still passes `chebi=None` to switch sources off, which now loads them [read].
 - `src/provesid/data` holds an older ChEBI file than the installed one, and the tests use it. This is why Neon's glucose figures differ. Record the ChEBI release in the test output.
+- **Done 2026-12-31.** `numpy` is dropped too; pandas installs it. 64 tests, not two files, contacted a live service without the `api` marker, found by recording their connections; the suite now fails such a test. The ChEBI file does not name its release, so the test header gives its size and date.
 
 ### I-4 [LOW] Maintainability
 - `search.py`, `zeropm.py`, `chembl.py`, `pubchem.py` and `pubchem_id.py` each exceed 2,100 lines. Split them when they are next changed for another reason.

@@ -15,6 +15,7 @@ import pytest
 import requests
 
 from provesid.http import (
+    MAX_HOLD,
     HTTPClient,
     NotFoundError,
     Outcome,
@@ -153,10 +154,10 @@ def test_unsupported_method_is_rejected():
 def test_rate_limit_paces_successive_calls():
     """Consecutive calls are held at least ``min_interval`` apart."""
     client = HTTPClient(min_interval=0.05)
-    start = time.time()
+    start = time.monotonic()
     for _ in range(3):
         client.rate_limit()
-    assert time.time() - start >= 0.05 * 2 * 0.9
+    assert time.monotonic() - start >= 0.05 * 2 * 0.9
 
 
 @pytest.mark.unit
@@ -181,12 +182,31 @@ def test_every_attempt_is_paced(monkeypatch):
     monkeypatch.setattr(requests, "get", recorder)
 
     client = HTTPClient(min_interval=0.02, max_retries=2, backoff=0.0)
-    start = time.time()
+    start = time.monotonic()
     with pytest.raises(ServiceError):
         client.get("https://example.org/x")
 
     assert recorder.count == 3
-    assert time.time() - start >= 0.02 * 2 * 0.9
+    assert time.monotonic() - start >= 0.02 * 2 * 0.9
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("jump", [-3600, 3600])
+def test_a_jump_of_the_wall_clock_changes_no_wait(monkeypatch, sleeps, jump):
+    """
+    WSL corrects its clock by minutes after the machine sleeps. Measured with
+    that clock, a jump back made the next request wait for as long as the jump,
+    and a jump forward skipped the pause and ended a hold early.
+    """
+    limiter = RateLimiter()
+    limiter.wait(5)
+    limiter.hold(100)
+    real_time = time.time
+    monkeypatch.setattr(time, "time", lambda: real_time() + jump)
+
+    assert 95 < limiter.held_for() <= 100
+    limiter.wait(5)
+    assert len(sleeps) == 1 and 4 < sleeps[0] <= 5
 
 
 # --------------------------------------------------------------------------
@@ -704,6 +724,68 @@ def test_release_holds_reopens_every_host(monkeypatch, sleeps):
     release_holds()
     assert HTTPClient(min_interval=0, pace_host=host).get_text(host) == "ok"
     assert sleeps == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("value", ["inf", "infinity", "nan", "-5", "1e400", "soon", ""])
+def test_a_retry_after_that_names_no_time_is_ignored(value):
+    """``inf`` held the host for the rest of the process."""
+    assert retry_after_seconds(_throttled(value)) is None
+
+
+@pytest.mark.unit
+def test_an_absurd_retry_after_holds_for_a_day_at_most(monkeypatch, sleeps):
+    """A finite number can be as bad as ``inf``, and must not break the message."""
+    monkeypatch.setattr(requests, "get", _Recorder(_throttled("9" * 30)))
+    client = HTTPClient(min_interval=0, max_retries=0, rate_limit_cls=RateLimitError)
+
+    with pytest.raises(ServiceError):
+        client.get("https://example.org/a")
+    assert MAX_HOLD - 5 < client.limiter.held_for() <= MAX_HOLD
+    with pytest.raises(RateLimitError, match="asked for no requests until"):
+        client.get("https://example.org/b")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("address", [
+    "https://ports.example.test:8443/api", "ports.example.test:8443",
+    "PORTS.example.test:8443", "ports.example.test:8443/api",
+])
+def test_a_host_with_a_port_is_read_as_a_host(address):
+    """``urlsplit`` reads ``host:443`` as the scheme ``host`` and the path ``443``."""
+    assert host_limiter(address).host == "ports.example.test:8443"
+
+
+# --------------------------------------------------------------------------
+# The error describes the last attempt
+# --------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.parametrize("first,last,expected,status", [
+    (requests.Timeout("slow"), _FakeResponse(500), "exhausted", 500),
+    (requests.Timeout("slow"), _FakeResponse(429), "throttled", 429),
+    (_FakeResponse(429), requests.Timeout("slow"), "timeout", None),
+    (_FakeResponse(429), _FakeResponse(500), "exhausted", 500),
+])
+def test_an_earlier_attempt_does_not_decide_the_error(
+    monkeypatch, first, last, expected, status
+):
+    """
+    The flags survived from one attempt to the next, so a timeout followed by
+    a 500 was reported as a timeout, and a 429 followed by a timeout as
+    throttling with status 429.
+    """
+    classes = {name: type(name, (ServiceError,), {})
+               for name in ("exhausted", "throttled", "timeout")}
+    monkeypatch.setattr(requests, "get", _Recorder(first, last))
+    client = HTTPClient(max_retries=1, backoff=0, timeout_cls=classes["timeout"],
+                        rate_limit_cls=classes["throttled"],
+                        retry_exhausted_cls=classes["exhausted"])
+
+    with pytest.raises(ServiceError) as failure:
+        client.get("https://example.org/x")
+    assert type(failure.value) is classes[expected]
+    assert failure.value.status_code == status
 
 
 # --------------------------------------------------------------------------

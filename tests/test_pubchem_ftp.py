@@ -498,7 +498,7 @@ def test_pubchemid_batch_tables_follow_the_databases_columns(ftp_default, tmp_pa
 def test_pubchemid_zenodo_route_downloads(monkeypatch, tmp_path):
     calls = []
 
-    def fake_download(db_path=None, zenodo_url=None, force=False):
+    def fake_download(db_path=None, zenodo_url=None, force=False, progress=True):
         calls.append((db_path, zenodo_url, force))
         sqlite3.connect(db_path).executescript(
             "CREATE TABLE compounds (cid INTEGER PRIMARY KEY, mf TEXT, xlogp REAL);")

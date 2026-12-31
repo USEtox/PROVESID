@@ -20,7 +20,9 @@ import os
 
 import pytest
 
+import provesid
 from provesid import datasets
+from provesid.chembl import ChEMBLError
 from provesid.datasets import DATASETS, MissingDatasetError
 from provesid.search import Search
 from provesid.sources import SOURCE_KEYS
@@ -185,6 +187,15 @@ class TestStatus:
         assert row["release"] == "0.0.4"
         assert row["path"].endswith("zeropm-v0-0-4.sqlite")
 
+    def test_zeropm_versions_are_compared_as_numbers(self, tmp_path):
+        """As text, 0.0.10 sorts below 0.0.4."""
+        touch(tmp_path, "zeropm-v0-0-4.sqlite", 10)
+        touch(tmp_path, "zeropm-v0-0-10.sqlite", 10)
+        touch(tmp_path, "zeropm-custom.sqlite", 10)
+        row = datasets.status("zeropm", data_dir=tmp_path).iloc[0]
+        assert row["release"] == "0.0.10"
+        assert row["path"].endswith("zeropm-v0-0-10.sqlite")
+
     def test_release_is_empty_where_the_filename_does_not_say(self, tmp_path):
         touch(tmp_path, "pubchem_id.db", 10)
         assert datasets.status("pubchem", data_dir=tmp_path).iloc[0]["release"] == ""
@@ -272,7 +283,8 @@ class TestFetch:
     def test_asks_the_client_to_download(self, tmp_path, stub_clients):
         datasets.fetch("chebi", data_dir=tmp_path)
         assert stub_clients.calls == [
-            {"auto_download": True, "data_dir": str(tmp_path), "redownload": False}
+            {"auto_download": True, "data_dir": str(tmp_path), "redownload": False,
+             "progress": True}
         ]
 
     def test_present_datasets_are_not_touched(self, tmp_path, stub_clients):
@@ -285,7 +297,8 @@ class TestFetch:
         installed = datasets.fetch(["pubchem", "chebi"], data_dir=tmp_path)
 
         assert stub_clients.calls == [
-            {"auto_download": True, "data_dir": str(tmp_path), "redownload": False}
+            {"auto_download": True, "data_dir": str(tmp_path), "redownload": False,
+             "progress": True}
         ]
         assert set(installed) == {"pubchem", "chebi"}
         assert os.path.getsize(installed["pubchem"]) == 10   # untouched
@@ -294,6 +307,11 @@ class TestFetch:
         touch(tmp_path, "pubchem_id.db", 999)
         datasets.fetch("pubchem", data_dir=tmp_path, force=True)
         assert stub_clients.calls[0]["redownload"] is True
+
+    def test_progress_reaches_the_client(self, tmp_path, stub_clients):
+        """``fetch(progress=False)`` was accepted and then forgotten."""
+        datasets.fetch(["pubchem", "zeropm"], data_dir=tmp_path, progress=False)
+        assert [call["progress"] for call in stub_clients.calls] == [False, False]
 
     def test_announces_the_total_before_transferring(self, tmp_path, stub_clients, caplog):
         with caplog.at_level("INFO", logger="provesid.datasets"):
@@ -307,6 +325,88 @@ class TestFetch:
             datasets.fetch(["pubchem", "nonesuch"], data_dir=tmp_path)
         assert stub_clients.calls == []
         assert os.listdir(tmp_path) == []
+
+
+class _Asked(Exception):
+    """Raised in place of a download, so that nothing after it runs."""
+
+
+class TestProgress:
+    """Every client hands ``progress`` on to whatever does its downloading."""
+
+    @pytest.mark.parametrize("progress", [True, False])
+    @pytest.mark.parametrize("downloader,client,options", [
+        ("provesid.zeropm.download_file", "ZeroPM", {}),
+        ("provesid.comptox.download_file", "CompToxID", {}),
+        ("provesid.chebi_sdf.download_file", "ChebiSDF", {}),
+        ("provesid.pubchem_id.download_file", "PubChemID", {"source": "zenodo"}),
+        ("provesid.pubchem_ftp.build_pubchem_id_db", "PubChemID", {"source": "ftp"}),
+        ("provesid.chembl.download_file", "CheMBL",
+         {"db_url": "https://example.test/chembl_37_sqlite.tar.gz"}),
+        ("provesid.chembl.download_file", "CheMBL",
+         {"db_url": "https://example.test/chembl_37_mysql.tar.gz", "source": "mysql"}),
+    ])
+    def test_the_client_passes_it_on(
+        self, tmp_path, monkeypatch, downloader, client, options, progress
+    ):
+        asked = []
+
+        def record(*args, **kwargs):
+            asked.append(kwargs["progress"])
+            raise _Asked
+
+        monkeypatch.setattr(downloader, record)
+        with pytest.raises((_Asked, ChEMBLError)):
+            getattr(provesid, client)(data_dir=str(tmp_path), progress=progress, **options)
+        assert asked == [progress]
+
+    def test_no_bar_is_drawn(self, tmp_path, capsys):
+        """ChEBI draws one of its own, while it builds the index."""
+        (tmp_path / "chebi.sdf").write_text(
+            "\n  x\n\n  0  0  0  0  0  0  0  0  0  0999 V2000\nM  END\n"
+            "> <ChEBI ID>\nCHEBI:1\n\n$$$$\n")
+        provesid.ChebiSDF(data_dir=str(tmp_path), progress=False)
+        assert "Indexing" not in capsys.readouterr().err
+        provesid.ChebiSDF(data_dir=str(tmp_path), rebuild_index=True)
+        assert "Indexing" in capsys.readouterr().err
+
+
+# ── A system that cannot be written to ────────────────────────────────────────
+
+class TestLookingCreatesNothing:
+    """
+    In a container or on a cluster the data directory may not exist and may
+    not be creatable. Asking what is installed created it, and failed there.
+
+    ``os.makedirs`` is made to fail, rather than the directory read-only,
+    because permissions do not stop a test run as root.
+    """
+
+    @pytest.fixture(autouse=True)
+    def read_only(self, tmp_path, monkeypatch):
+        def refuse(path, *args, **kwargs):
+            raise PermissionError(13, "Permission denied", str(path))
+
+        self.directory = tmp_path / "provesid"
+        monkeypatch.setenv("PROVESID_DATA_DIR", str(self.directory))
+        monkeypatch.setattr(os, "makedirs", refuse)
+        yield
+        assert not self.directory.exists()
+
+    def test_the_manager_answers(self):
+        assert not datasets.status()["present"].any()
+        assert datasets.missing() == datasets.dataset_names()
+        assert (datasets.plan()["action"] == "download").all()
+
+    @pytest.mark.parametrize(
+        "client", ["PubChemID", "CompToxID", "ChebiSDF", "CheMBL", "ZeroPM"])
+    def test_a_client_says_what_is_missing(self, client):
+        with pytest.raises(FileNotFoundError, match="not found"):
+            getattr(provesid, client)(auto_download=False)
+
+    def test_search_runs_on_nothing(self):
+        frame = Search("cas", show_progress=False).search("50-78-2")
+        assert len(frame.attrs["sources_unavailable"]) == 4
 
 
 # ── remove ────────────────────────────────────────────────────────────────────

@@ -86,7 +86,10 @@ use status codes honestly, ChEBI and CAS Common Chemistry, use
   service sent a `Retry-After`, in seconds or as an HTTP date, in which case
   that wins. A `Retry-After` longer than `max_backoff` is not cut short: the
   call gives up instead, because asking before the time the service named
-  only earns a second refusal.
+  only earns a second refusal. A value that names no time, such as `inf` or a
+  negative number, is ignored.
+- The exception describes the last attempt: a timeout followed by a 500 is
+  reported as the 500.
 - Retries are paced like any other request.
 - `max_elapsed`, when set, caps the *total* waiting. Both PubChem clients set
   a 10-second budget (`provesid.pubchem.RETRY_WAIT_BUDGET`), which allows
@@ -152,7 +155,9 @@ A shorter `Retry-After` never shortens a longer hold already in place, and
 only a `Retry-After` sets one: a bare 503 is one request's bad luck, not a
 statement about the host. After a network change, say, clear every hold with
 [`release_holds`][provesid.http.release_holds], or one host's with
-`host_limiter(url).release()`. Holds, like the clock, are per process.
+`host_limiter(url).release()`. Holds, like the clock, are per process, and
+none lasts longer than a day. Both are measured with a clock that only moves
+forward, so a correction of the computer's time changes no wait.
 
 ## Sessions
 

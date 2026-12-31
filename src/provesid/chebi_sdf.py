@@ -150,6 +150,7 @@ class ChebiSDF:
         sdf_url: Optional[str] = None,
         data_dir: Optional[str] = None,
         redownload: bool = False,
+        progress: bool = True,
     ):
         """
         Initialize ChebiSDF parser.
@@ -164,15 +165,18 @@ class ChebiSDF:
                 ``sdf_path`` is not provided.
             redownload (bool): If True, force re-download when
                 ``auto_download`` is enabled.
+            progress (bool): Show progress bars while downloading, extracting
+                and indexing (default: True).
         """
 
         if sdf_path is None:
-            base_dir = data_dir or user_dataset_path()
+            base_dir = data_dir or user_dataset_path(ensure_exists=False)
             sdf_path = os.path.join(base_dir, 'chebi.sdf')
 
         self.sdf_path = os.path.abspath(os.path.expanduser(sdf_path))
         self.index_path = self.sdf_path + '.index.pkl'
         self.sdf_url = sdf_url or self.DEFAULT_SDF_URL
+        self.progress = progress
         self.logger = logging.getLogger(__name__)
 
         needs_download = redownload or not os.path.exists(self.sdf_path)
@@ -257,6 +261,7 @@ class ChebiSDF:
             download_file(
                 download_url,
                 gz_path,
+                progress=self.progress,
                 description="ChEBI SDF",
                 log=self.logger,
             )
@@ -269,7 +274,8 @@ class ChebiSDF:
             with gzip.open(gz_path, 'rb') as f_in:
                 with open(temp_path, 'wb') as f_out:
                     with tqdm(total=os.path.getsize(gz_path), unit='B',
-                              unit_scale=True, desc="Extracting ChEBI SDF") as pbar:
+                              unit_scale=True, desc="Extracting ChEBI SDF",
+                              disable=not self.progress) as pbar:
                         while True:
                             chunk = f_in.read(CHUNK_SIZE)
                             if not chunk:
@@ -341,7 +347,8 @@ class ChebiSDF:
 
             # Use tqdm for progress bar
             file_size = os.path.getsize(self.sdf_path)
-            pbar = tqdm(total=file_size, unit='B', unit_scale=True, desc="Indexing ChEBI SDF")
+            pbar = tqdm(total=file_size, unit='B', unit_scale=True,
+                        desc="Indexing ChEBI SDF", disable=not self.progress)
 
             for raw_line in f:
                 line = raw_line.decode('utf-8', errors='ignore')

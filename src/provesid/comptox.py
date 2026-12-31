@@ -229,6 +229,7 @@ class CompToxID(SQLiteClient):
         db_url: Optional[str] = None,
         data_dir: Optional[str] = None,
         redownload: bool = False,
+        progress: bool = True,
     ):
         """
         Initialize CompToxID database connection.
@@ -245,16 +246,19 @@ class CompToxID(SQLiteClient):
                 user data directory.
             redownload (bool, optional): If True, force a fresh download when
                 ``auto_download`` is enabled.
+            progress (bool, optional): Show a progress bar while downloading
+                (default: True).
 
         Raises:
             FileNotFoundError: If database file doesn't exist and auto_download is False.
         """
         if db_path is None:
-            base_dir = data_dir or user_dataset_path()
+            base_dir = data_dir or user_dataset_path(ensure_exists=False)
             db_path = os.path.join(base_dir, self.DEFAULT_DB_NAME)
 
         self.db_path = os.path.abspath(os.path.expanduser(db_path))
         self.db_url = db_url or self.DEFAULT_DB_URL
+        self.progress = progress
 
         needs_download = redownload or not os.path.exists(self.db_path)
 
@@ -356,6 +360,7 @@ class CompToxID(SQLiteClient):
             download_url,
             self.db_path,
             verify=must_contain_the_chemicals_table,
+            progress=self.progress,
             description="CompTox database",
             log=self.logger,
         )

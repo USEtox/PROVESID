@@ -3,7 +3,6 @@
 import pytest
 from provesid.pubchem import PubChemAPI, PubChemError, PubChemNotFoundError, PubChemServerError
 
-@pytest.mark.unit  
 class TestPubChemAPI:
     
     @pytest.fixture
@@ -11,11 +10,13 @@ class TestPubChemAPI:
         """Create a PubChemAPI instance for testing"""
         return PubChemAPI()
     
+    @pytest.mark.unit
     def test_initialization(self, api):
         """Test PubChemAPI initialization"""
         assert api.base_url == "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
         assert api.pause_time == 0.2
         
+    @pytest.mark.unit
     def test_custom_initialization(self):
         """Test PubChemAPI with custom parameters"""
         custom_api = PubChemAPI(
@@ -81,11 +82,13 @@ class TestPubChemAPI:
             # Skip test if PubChem server is having issues
             pytest.skip("PubChem server error - skipping test")
 
+    @pytest.mark.api
     def test_error_handling_invalid_cid(self, api):
         """Test error handling for invalid CID"""
         with pytest.raises(PubChemNotFoundError):
             api.get_compound_by_cid(999999999)
 
+    @pytest.mark.api
     def test_error_handling_invalid_name(self, api):
         """Test error handling for invalid name"""
         # PubChem may return 404 (NotFound) or 500 (ServerError) for invalid names
@@ -93,6 +96,7 @@ class TestPubChemAPI:
         with pytest.raises((PubChemNotFoundError, PubChemServerError)):
             api.get_cids_by_name('this_is_definitely_not_a_chemical_name_12345')
 
+    @pytest.mark.api
     def test_malformed_property_names(self, api):
         """Test with malformed property names - updated for new error handling"""
         result = api.get_compound_properties(2244, ['InvalidPropertyName'])

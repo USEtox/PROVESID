@@ -143,7 +143,8 @@ def user_dataset_path(*parts: str, ensure_exists: bool = True) -> str:
 
     Args:
         *parts: Optional subdirectories appended to the root directory.
-        ensure_exists: When True (default), create the directory.
+        ensure_exists: When True (default), create the directory. Pass False
+            to only look, which also works on a read-only system.
 
     Returns:
         Absolute path to the requested dataset directory.

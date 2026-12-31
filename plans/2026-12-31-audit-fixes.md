@@ -3,7 +3,7 @@
 **Date:** 2026-12-31
 **Author:** Ali A Eftekhari + Claude Code
 **Source:** `opus_audit.md` (revision 3)
-**Status:** In progress. Steps 0 to 5 done 2026-12-31; step 6 is next
+**Status:** Done 2026-12-31, steps 0 to 6. Nothing is pushed or released
 
 IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommendations are taken as decided.
 
@@ -36,7 +36,7 @@ IDs refer to `opus_audit.md`, where the details are. All seven Part VI recommend
      - USEtox lists of 2026-11-20: 62 of 10,128 CAS numbers are flagged, and `strict` refuses 29 of them.
      - EXProves 0.3.0: 297 of 64,654 are flagged, and `strict` refuses 161, 2 of which were a conflict already.
      - The report said 64 and 304. The other 9 numbers were wrongly `contradictory`: one form only lacked the stereochemistry, drawn as another tautomer.
-6. **Infrastructure:** I-1 to I-3, including downloads, retries, read-only systems and test markers.
+6. **Infrastructure** (done): I-1 to I-3, including downloads, retries, read-only systems and test markers.
    - Also: `http.py` paces requests by the wall clock (`time.time()`), and so do its tests. Where that clock jumps, as under WSL, pacing is wrong and two tests fail at random. Use `time.monotonic()`.
 
 **Not included:** PubChem cross-references (decision 7; needs a database rebuild, separate plan), the smaller D-3, D-4, O-5 and S-10 items, splitting large modules (I-4), and a release.

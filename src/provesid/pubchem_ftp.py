@@ -654,7 +654,7 @@ def build_pubchem_id_db(
         '/data/ids.db'
     """
     if db_path is None:
-        db_path = os.path.join(user_dataset_path(), "pubchem_id.db")
+        db_path = os.path.join(user_dataset_path(ensure_exists=False), "pubchem_id.db")
     db_path = os.path.abspath(os.path.expanduser(db_path))
     if os.path.exists(db_path) and not force:
         raise FileExistsError(

@@ -4,6 +4,7 @@ Pytest configuration and shared fixtures for PROVESID tests.
 
 import pytest
 import requests
+import socket
 import time
 from unittest.mock import Mock, patch
 import os
@@ -54,6 +55,57 @@ def _no_host_hold_leaks():
     yield
     from provesid.http import release_holds
     release_holds()
+
+
+@pytest.fixture(autouse=True)
+def _only_api_tests_go_online(request, monkeypatch):
+    """
+    Refuse outside connections to a test without the ``api`` marker.
+
+    64 tests asked a live service without saying so, some of them marked
+    ``unit``. The check runs after the test as well, because the clients turn
+    a failed request into an empty answer, and a test can pass on that.
+    """
+    if request.node.get_closest_marker("api"):
+        yield
+        return
+
+    real_connect = socket.socket.connect
+    asked = []
+
+    def connect(self, address):
+        host = address[0] if isinstance(address, tuple) else "localhost"
+        if host in ("localhost", "::1") or host.startswith("127."):
+            return real_connect(self, address)
+        asked.append(host)
+        raise RuntimeError(f"a test without the 'api' marker connected to {host}")
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    yield
+    if asked:
+        pytest.fail(f"connected to {asked[0]}: mark this test 'api', or stub the request")
+
+
+def pytest_report_header(config):
+    """
+    Name the databases the results depend on.
+
+    Counts and expected names change with the release, and the tests read the
+    copies in the repository, which can be older than the installed ones. The
+    ChEBI file does not say which release it is, so it is told apart by its
+    size and date.
+    """
+    from provesid import datasets
+
+    lines = [f"databases: {datasets.data_directory()}"]
+    for row in datasets.status().itertuples():
+        if row.present:
+            changed = time.strftime("%Y-%m-%d", time.localtime(os.path.getmtime(row.path)))
+            lines.append(f"  {row.dataset}: {os.path.basename(row.path)}, "
+                         f"{os.path.getsize(row.path):,} bytes, {changed}")
+        else:
+            lines.append(f"  {row.dataset}: not installed")
+    return lines
 
 
 # Pytest markers for test categorization
@@ -156,15 +208,15 @@ def mock_response():
 @pytest.fixture
 def rate_limiter():
     """Rate limiter to prevent overwhelming APIs during tests."""
-    last_call = {'time': 0}
+    last_call = {'time': float('-inf')}
     min_interval = 0.1  # 100ms between calls
     
     def _rate_limit():
-        current_time = time.time()
+        current_time = time.monotonic()
         time_since_last = current_time - last_call['time']
         if time_since_last < min_interval:
             time.sleep(min_interval - time_since_last)
-        last_call['time'] = time.time()
+        last_call['time'] = time.monotonic()
     
     return _rate_limit
 

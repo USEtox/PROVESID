@@ -239,7 +239,7 @@ def _configure_chebifier_storage(data_dir: Optional[str] = None) -> str:
     Returns:
         The base directory used for chebifier storage.
     """
-    base = data_dir or user_dataset_path("chebifier")
+    base = data_dir or user_dataset_path("chebifier", ensure_exists=False)
     os.environ.setdefault("HF_HOME", os.path.join(base, "huggingface"))
     os.environ.setdefault("HF_HUB_CACHE", os.path.join(base, "huggingface", "hub"))
     os.environ.setdefault("TORCH_HOME", os.path.join(base, "torch"))
@@ -350,7 +350,7 @@ def ensure_element_class_mappings(
         >>> ensure_element_class_mappings()  # doctest: +SKIP
         {'XMolecularEntityClassifier': 'ok', 'OrganoXCompoundClassifier': 'ok'}
     """
-    base = data_dir or user_dataset_path("chebifier")
+    base = data_dir or user_dataset_path("chebifier", ensure_exists=False)
     target_dir = os.path.join(base, "data", f"chebi_v{chebi_version}")
 
     paths = {
@@ -477,6 +477,7 @@ def chebi_class_names(data_dir: Optional[str] = None) -> Dict[str, str]:
     resolved = _configure_chebifier_storage(data_dir)
     from chebifier.utils import load_chebi_graph
 
+    os.makedirs(resolved, exist_ok=True)
     with contextlib.chdir(resolved):
         graph = load_chebi_graph()
     return {

@@ -50,6 +50,8 @@ def demo_property_table():
     print("• StringWithMarkup: Original experimental text")
     print("• ExperimentalValue: Parsed numerical value")
     print("• Unit: Extracted unit of measurement")
+    print("• Name: What the value is for, e.g. the kind of column for a retention index")
+    print("• Reference: The paper the depositor took the value from, if it names one")
     print("• FullReference: Complete citation information")
 
 if __name__ == "__main__":

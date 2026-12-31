@@ -194,6 +194,25 @@ class TestWhenOnline:
         df = s.search("50-78-2")
         assert df.attrs["online_fallbacks"] == 1
 
+    def test_a_repeated_query_is_asked_once(self, online):
+        """Each duplicate used to cost requests as soon as the cache was gone."""
+        single = _search(online_fallback=True)
+        single.search("50-78-2")
+        cost = len(online[0].instances[0].calls), len(online[1].instances[0].calls)
+
+        df = _search(online_fallback=True).search(
+            ["50-78-2", "0000-00-0", "50-78-2", "50-78-2", "0000-00-0"])
+        names = [v for method, v in online[0].instances[1].calls if method == "name"]
+        assert names == ["50-78-2", "0000-00-0"]
+        # The unknown number costs one request at each service.
+        assert len(online[0].instances[1].calls) == cost[0] + 1
+        assert len(online[1].instances[1].calls) == cost[1] + 1
+        assert df["query"].tolist() == [
+            "50-78-2", "0000-00-0", "50-78-2", "50-78-2", "0000-00-0"]
+        assert df["InChIKey"].notna().tolist() == [True, False, True, True, False]
+        assert df.attrs["online_fallbacks"] == 2
+        assert df.attrs["online_resolved"] == 1
+
     def test_formula_is_never_asked_online(self, online):
         df = _search("formula", online_fallback=True).search("C9H8O4")
         assert online[0].instances == []
@@ -357,7 +376,7 @@ class TestGetCidsByInchi:
             return _Response()
 
         monkeypatch.setattr(PubChemAPI, "_make_request", fake_request)
-        assert PubChemAPI(use_cache=False).get_cids_by_inchi(_ASPIRIN_INCHI) == [2244]
+        assert PubChemAPI().get_cids_by_inchi(_ASPIRIN_INCHI) == [2244]
         assert sent["method"] == "POST"
         assert sent["url"].endswith("/compound/inchi/cids/JSON")
         assert sent["data"] == {"inchi": _ASPIRIN_INCHI}

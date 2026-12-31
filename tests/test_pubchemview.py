@@ -52,6 +52,7 @@ class TestPubChemView:
         assert custom_pugview.max_retries == 5
         assert custom_pugview.backoff_factor == 2.0
     
+    @pytest.mark.api
     def test_get_experimental_properties(self, pugview):
         """Test getting all experimental properties for a compound"""
         # Test with aspirin (CID 2244)
@@ -62,6 +63,7 @@ class TestPubChemView:
         assert response["Record"]["RecordNumber"] == 2244
         assert response["Record"]["RecordTitle"] == "Aspirin"
     
+    @pytest.mark.api
     def test_get_property(self, pugview):
         """Test getting a specific property"""
         # Test melting point for aspirin
@@ -71,6 +73,7 @@ class TestPubChemView:
         assert "Record" in response
         assert response["Record"]["RecordNumber"] == 2244
     
+    @pytest.mark.api
     def test_extract_property_data(self, pugview):
         """Test extracting structured property data"""
         # Test melting point extraction
@@ -89,6 +92,7 @@ class TestPubChemView:
         assert hasattr(first_item, 'reference')
         assert isinstance(first_item.value, str)
     
+    @pytest.mark.api
     def test_extract_all_experimental_properties(self, pugview):
         """Test extracting all experimental properties"""
         # Test with ethanol (smaller compound)
@@ -110,6 +114,7 @@ class TestPubChemView:
             if prop_data:  # If not empty
                 assert all(isinstance(item, PropertyData) for item in prop_data)
     
+    @pytest.mark.api
     def test_get_available_properties(self, pugview):
         """Test getting list of available properties"""
         properties = pugview.get_available_properties(2244)
@@ -121,6 +126,7 @@ class TestPubChemView:
         # Check for common properties
         assert any("Melting Point" in prop for prop in properties)
     
+    @pytest.mark.api
     def test_get_property_summary(self, pugview):
         """Test property summary functionality"""
         summary = pugview.get_property_summary(2244, "Melting Point")
@@ -135,6 +141,7 @@ class TestPubChemView:
         assert isinstance(summary["count"], int)
         assert summary["count"] > 0
     
+    @pytest.mark.api
     def test_convenience_methods(self, pugview):
         """Test convenience methods for common properties"""
         # Test melting point
@@ -155,6 +162,7 @@ class TestPubChemView:
         assert isinstance(viscosity_data, list)
         assert len(viscosity_data) > 0
     
+    @pytest.mark.api
     def test_batch_extract_properties(self, pugview):
         """Test batch property extraction"""
         properties = ["Melting Point", "Boiling Point", "Density"]
@@ -167,6 +175,7 @@ class TestPubChemView:
             assert prop in results
             assert isinstance(results[prop], list)
     
+    @pytest.mark.api
     def test_get_property_table(self, pugview):
         """Test property table functionality"""
         # Test with melting point
@@ -211,6 +220,7 @@ class TestPubChemView:
             assert parsed.value_max == high, f"value_max of {value_str!r}"
             assert parsed.unit == unit, f"unit of {value_str!r}"
     
+    @pytest.mark.api
     def test_reference_extraction(self, pugview):
         """Test reference mapping extraction"""
         # Get a response with references
@@ -226,6 +236,7 @@ class TestPubChemView:
             assert isinstance(ref_str, str)
             assert len(ref_str) > 0
     
+    @pytest.mark.api
     def test_export_properties_to_dict(self, pugview):
         """Test exporting PropertyData to dictionaries"""
         property_data = pugview.extract_property_data(2244, "Melting Point")
@@ -240,6 +251,7 @@ class TestPubChemView:
             for key in expected_keys:
                 assert key in first_dict
     
+    @pytest.mark.api
     def test_error_handling(self, pugview):
         """Test error handling for invalid inputs"""
         # Test with non-existent CID
@@ -253,6 +265,7 @@ class TestPubChemView:
         assert len(result) == 0
 
 
+@pytest.mark.api
 class TestConvenienceFunctions:
     """Test suite for convenience functions"""
     
@@ -372,13 +385,13 @@ class TestEdgeCases:
         pugview = PubChemView()
         
         import time
-        start_time = time.time()
+        start_time = time.monotonic()
         
         # Make multiple calls
         for _ in range(3):
             pugview._rate_limit()
         
-        elapsed = time.time() - start_time
+        elapsed = time.monotonic() - start_time
         
         # Should take at least 2 * min_request_interval due to rate limiting
         expected_min_time = 2 * pugview.min_request_interval

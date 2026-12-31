@@ -7,7 +7,332 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
+Structure lookup, from step 1 of `plans/2026-12-31-audit-fixes.md`; the IDs
+refer to `opus_audit.md`.
+
+### Fixed
+
+- **Ethanol by InChIKey was poly(vinyl alcohol) (D-1).** ChEBI gives a polymer
+  the InChIKey of its repeating unit, and the index kept one entry per key,
+  the last in the file. For 66 keys a polymer hid the molecule, common
+  solvents among them, and for 455 the zwitterion entry hid the neutral one
+  and its CAS number. The index now lists every entry per InChIKey and InChI:
+  molecules before polymers (recognised from the molfile), then fewest
+  charged atoms, star rating, and a CAS number. When ChEBI has only the
+  polymer and another source has the molecule, `Search` leaves ChEBI's entry
+  out unless they share a CAS number or preferred name. **Tables built from
+  InChIKeys or SMILES and joined on the returned CAS number should be
+  rebuilt.** Existing index files are rebuilt once, in about a minute.
+- **`Search("smiles")` compared text (S-1).** Only a SMILES written as the
+  database writes it was found. Every source is now asked for the InChIKey. Of
+  500 random CompTox compounds written as RDKit writes them, 498 return their
+  DTXSID (93 before) and 1 has no support (266 before). `Search("inchi")`
+  reaches ChEMBL by InChIKey too.
+- **A source that states no InChIKey formed its own cluster (S-4)**, splitting
+  the support for one compound. The key is computed from its structure.
+- **For a CAS number with several ChEBI entries, the first was used (S-2).**
+  The one the other sources give is used now: `90-64-2` is racemic mandelic
+  acid, not the (S) form, and `501-36-0` is *trans*-resveratrol.
+- **A structure that contradicts its own InChIKey passed as consistent
+  (S-12).** `identity_consistent` compares stereochemistry and isotopes when
+  the stated key has any, and a structure query prefers the source whose
+  structure is the one asked for.
+
+### Added
+
+- `stereo_agreement` (`agree`, `incomplete`, `contradictory`) and
+  `stereo_alternatives` in the output of `Search`: whether the sources behind a
+  row give the same stereochemistry, and which other forms they give.
+- `ChebiSDF.get_ids_by_inchikey`, `get_ids_by_inchi` and `is_polymer`, and
+  `charged_atoms=` on `search_by_inchikey` and `search_by_inchi`.
+
+### Changed
+
+- The `ChebiSDF.index` entries `inchikey_to_id` and `inchi_to_id` are
+  `inchikey_to_ids` and `inchi_to_ids`, and hold lists.
+
+The online cache, from step 2 of the same plan.
+
+### Removed
+
+- **The cache of online answers.** `PubChemAPI`, `PubChemView`,
+  `CASCommonChem`, `OPSIN` and `NCIChemicalIdentifierResolver` ask their
+  service on every call. The cache could return the wrong compound, share one
+  object between callers, and keep an old answer for good. **Save the results
+  you need again**: a second run contacts the services again and can return
+  something else.
+- With it: `use_cache=`, `clear_cache()` and `get_cache_info()` on those
+  clients; `clear_cache`, `get_cache_info`, `get_all_cache_info`,
+  `get_cache_size`, `export_cache`, `import_cache`,
+  `set_cache_warning_threshold`, `enable_cache_warnings`, `CACHE_SERVICES` and
+  `CACHE_KEY_VERSION` from `provesid`; `@cached` and `CacheManager` from
+  `provesid.cache`.
+- Files that earlier versions stored are no longer read, and upgrading does not
+  remove them. Every folder in `~/.cache/provesid` (or `PROVESID_CACHE_DIR`)
+  except `chebifier` can be deleted.
+
+### Fixed
+
+- **A NumPy CID returned another compound (C-1).** All `np.int64` values shared
+  one cache key, so looping over a DataFrame's CIDs gave the first compound
+  every time. **Tables built that way should be rebuilt.**
+- **Chebifier predictions were mixed and frozen (T-2).** Every custom
+  `model_configs` had the same key, a failed prediction was stored as "no
+  class", and wrong element mappings (T-1) outlived their correction. The key
+  now covers the content of the configuration, the installed package versions
+  and the mapping files; failures are logged and tried again; files are
+  written safely. Earlier predictions are computed again.
+- `chebifier_version` is the installed version. It was always the pinned one.
+
+### Changed
+
+- A value repeated within one call is looked up once by `Search.search`,
+  `OPSIN.get_id_from_list`, `ChEBI.batch_get_compounds`,
+  `PubChemView.batch_extract_properties`, the resolver's `batch_resolve` and
+  `resolve_multiple`, and `ChebifierClassifier.classify`. The rows are the
+  same as before. `online_fallbacks` and `online_resolved` count distinct
+  queries.
+- `resolve_names=True` reads class names from chebifier's ChEBI snapshot, not
+  from the ChEBI web service. A class missing there appears as `CHEBI:<id>`.
+- `provesid.cache` holds one class, `ResultStore`, which keeps chebifier's
+  predictions: `clf.cache.info()` and `clf.cache.clear()`.
+
+The property parser, from step 3 of the same plan. **Parse stored PubChem
+property data again**: density, vapour density, viscosity, vapour pressure,
+boiling, melting, flash and autoignition points most of all. Of the 108,088
+statements compared (16 headings), 3,594 give another number, 1,273 no longer
+give one (in the samples read, the old one was wrong), 86 give one for the
+first time, and 4,788 keep their number and change its unit or SI value.
+
+### Fixed
+
+- **Water's reference density was read as the compound's (P-1).**
+  `Relative density (water = 1): 0.79` was 1.0, and so was `(air = 1)` for
+  vapours. Nearly all are from the International Chemical Safety Cards.
+- **`mPa` was read as `MPa` (P-2)**, 10⁹ too high, in vapour pressures and in
+  viscosities written `mPa-s` or `mPa*s`. `mpa` and `MPA` are reported without
+  an SI value, since only the case tells which is meant.
+- **The year of a source was read as a temperature (P-11).** `None (EPA,
+  1998)` was a flash point of 1998 °C.
+- **The temperature after "at" (P-11).** `Boils at 100 °C` had no value.
+  `Decomposes at 261 °F` under "Boiling Point" is no boiling point, and is
+  reported in the new `process` fields.
+- **Labelled ranges lost their upper end and their unit (P-4).** `Melting
+  point: 275-280 °F` was 275 °C.
+- Numbers: `.802`, `= - 0.02`, `0,44`, `O.44`, `×`, `^` and superscript
+  exponents (P-3, P-7 to P-10). Units: `mg/100 mL`, `kg/cu m`, `lb/cu ft`,
+  `lb/gal`, `dynes/cm`, `135 C`, `135 degrees C` (P-6, P-12). HSDB's "For more
+  … data" pointers give nothing (P-5).
+- In a long statement the number after the name of the property is read, not
+  the first one, which could be a molecular weight, the strength of the
+  solution (`pH of a 1% solution`) or part of a name (`2-propanol`).
+- `operator` and `temperature_c` belong to the value, not to another number in
+  the string. `temperature_c` is always None under a boiling, melting, flash
+  or autoignition point, and `pressure_pa` under a pressure heading.
+- A unit of another quantity gets no SI value: `0.00782 mPa` under "Viscosity"
+  stays as written.
+
+### Added
+
+- `ParsedValue.process` (`'decomposition'` or `'sublimation'`),
+  `process_min_c` and `process_max_c`, for the temperature of a process other
+  than the heading's. The tables have `Process`, `ProcessMinC` and
+  `ProcessMaxC`.
+- `tests/data/pubchem_statements.csv`, 3,550 real statements with what the
+  parser reads from each, and `scripts/review_parser_corpus.py`, which lists
+  what a change to the parser does to them.
+
+The online clients, from step 4 of the same plan.
+
+### Fixed
+
+- **PubChem refused a SMILES with a double bond's geometry (O-1).** `C/C=C/C`
+  gave HTTP 400, and the four structure searches a server error, because
+  PubChem splits a URL at an encoded slash. A SMILES, InChI or SDF record is
+  now sent in the body of a POST request. The answers have the same form.
+- **OPSIN's web service answered about part of a name (O-2).**
+  `benzene/toluene` was toluene and `butan-2-one#x` was butan-2-one, both with
+  status `SUCCESS`. Names are encoded. One with a slash or a backslash, which
+  the service cannot take, is a `FAILURE` that says so; `PYOPSIN` can read it.
+- **A line break in a name shifted the results of `PYOPSIN` (O-3)**, so that
+  every later name got its neighbour's structure. A line break is read as a
+  space, and another number of results than names raises `OPSINError`.
+- **Two processes using `PYOPSIN` in one directory could read each other's
+  names**, since `py2opsin` writes them to a file with a fixed name. Each run
+  has its own file now, and needs no write access to the working directory.
+- **Only the first value of a PUG-View record was returned (O-4).** An odour
+  threshold lost its upper value, and a Kovats index all but one of its
+  measurements. Each value is an entry of its own now, in the property tables,
+  the annotation tables and `PropertyData`. All references are kept.
+- `PubChemView.get_property` encodes `&`, `#` and `%` in a heading.
+
+### Added
+
+- `Name` and `Reference` in `get_property_table()`, and `Name` in
+  `get_heading_annotations()`. For a Kovats index, `Name` is the kind of column.
+
+### Changed
+
+- `PropertyData.reference` holds every reference of the value, joined with `|`.
+- `PYOPSIN` methods return `[]` for an empty list, not `['']`.
+
+The databases, from step 4 of the same plan.
+
+### Fixed
+
+- **`ZeroPM.batch_get_pm_probabilities` left out substances (Z-1).** Those
+  without a `zeropm_id` were missing, 19,948 of the 130,954 rows of
+  probabilities, though `get_pm_probabilities` returned them. Of two CAS
+  numbers for one substance, one disappeared. The table has a row for every
+  distinct CAS number or ID that has an assessment, in the order given.
+- **ZeroPM's first match could be an arbitrary one of several (Z-2).** For
+  79,924 of 317,128 CAS numbers and names, the services ZeroPM asked disagree
+  and several substances share the top rank. The one most services gave comes
+  first now, then the lowest `inchi_id`. In a sample of 3,087 CAS numbers the
+  first substance changed for 137.
+- **Element classes of chebifier could be the wrong ChEBI class (T-1).** Any
+  class whose name began with the element's was taken, so the result depended on
+  the order of the graph. Names must match exactly now. Mapping files written
+  by earlier versions are rebuilt at the next classification.
+- ZeroPM lookups by CAS number or name took about 0.3 s, because SQLite used
+  the wrong index.
+
+### Added
+
+- `ZeroPM.get_top_matches(cas=... or name=...)`: every substance that shares
+  the top rank. `n_services` and `n_at_rank` in the ID tables, and
+  `n_top_matches` in `batch_get_pm_probabilities(cas_list=...)`, show a tie.
+- `PubChemID.get_all_by_cas()`: every compound with a CAS number, for the
+  13,284 that have several (D-2). `get_by_cas` returns the first of them.
+
+Search and its helpers, from step 4 of the same plan.
+
+### Removed
+
+- **`similarity_threshold` of `Search` (S-3)**, and with it the match method
+  `"tanimoto"` and its place in the `"recall"` preset. The fallback repeated
+  the exact lookups that had just failed, so it never found anything. For a
+  similarity search, use `PubChemAPI.similarity_search`.
+
+### Fixed
+
+- **Empty cells were searched (S-9).** `None` and `NaN` were looked up as the
+  words "None" and "nan". An empty value has a row without a result, with None
+  as its `query`, and no source is asked.
+- **A Series, tuple or array of queries was searched as one query**, its
+  printed form. Each value is a query now.
+- **Formulas with a charge or brackets were misread (S-5).** `SO4 2-` had 42
+  oxygens and `Fe2+` two iron atoms; `Ca(OH)2`, `Al2(SO4)3` and
+  `C17H21NO·HCl` could not be read. This concerns `formula_element_counts` and
+  `Search(validate={"formula": ...})`.
+- **`check_CASRN` accepted malformed numbers (S-8)**, such as `00-00-0` and
+  `000050-00-0`, and raised an error for `None`. It returns False for both.
+
+### Changed
+
+- `resolve_cascade` with `accept=` checks every compound a stage finds, best
+  first, and takes the first accepted one; only the best was checked before.
+  `hit_rank` says which it was. A value that several rows share is searched
+  once per stage.
+
+Parents and stereochemistry, from step 5 of the same plan. Of the 10,128 CAS
+numbers in the USEtox substance lists, 135 return another form or structure,
+and 8 are no longer a conflict.
+
+### Fixed
+
+- **`strip_salts` could return the counter-ion (S-11).** It kept the largest
+  fragment, so the parent of a pamoate or picrate was the acid: for 24 of 30
+  pamoates and embonates in CompTox, and 255 of 344 picrates. Barium tartrate
+  gave barium. ChEMBL's structure pipeline and salt list decide now, and the
+  acid is returned only where no other organic compound is there (2 and 8).
+  **Recompute stored `parent_smiles` and `parent_inchikey`.**
+- **`salt_smarts` and `extra_smarts` replaced the default salts (S-6).** They
+  add to them. Any SMARTS works, without brackets, and one that is not valid
+  raises `ValueError`; it was ignored.
+- **Two forms of one sugar were a conflict (S-7).** The databases draw glucose,
+  fructose, galactose, xylose, mannose and maltose as a ring or as a chain, and
+  the two are compared as one compound now. So are the drawings of a metal
+  complex as ions, and as metal and acid.
+- **Only the strongest rival lowered the confidence (S-7).** Three databases
+  with three answers leave a third each, not a half.
+- **A form that most databases contradict could be returned (S-2).** For a
+  query by CAS number, name or DTXSID it is the one most of them give, with the
+  geometry of its double bonds when any knows it. A racemate's number no longer
+  returns one enantiomer because ChEBI holds that one. The name and identifiers
+  come from the sources with that form. SMILES, InChI and InChIKey queries are
+  unchanged.
+- **A form without stereochemistry could count as `contradictory`.** It
+  happened when the databases drew different tautomers. It is `incomplete`, and
+  the geometry of a double bond is then returned.
+
+### Added
+
+- `parent_status` and `parent_fragments` in the output of `Search`: whether a
+  parent was found, and what it could be when it is ambiguous, as for
+  ethanolamine oleate.
+- `parent_support`: the independent databases with any form of the same parent.
+  A sodium salt in two databases and its free acid in a third give
+  `n_source_support = 2` and `parent_support = 3`. The confidence and
+  `min_source_support` do not use it.
+- `parent_structure`, `Parent` and `PARENT_STATUSES`, and the module
+  `provesid.parents`.
+
+### Changed
+
+- **Contradictory stereochemistry sets `conflict=True` (S-2).** The structure
+  and confidence stay as they were. `on_conflict="refuse"`, and so
+  `preset="strict"`, returns such a row only when at least two databases give
+  its exact form: of 10,128 USEtox CAS numbers, 62 are flagged and 29 refused.
+  `incomplete` is no conflict, and neither is a structure query answered with
+  the form it asked for.
+- The parent is neutral: sodium acetate gives `CC(=O)O`, not `CC(=O)[O-]`.
+- `strip_salts` returns None when there is no single parent: for a mixture of
+  organic compounds, most metal compounds and inorganic ones. It is imported
+  from `provesid` or `provesid.parents`, not from `provesid.search`.
+- `polars` is no longer a dependency. It was never used.
+
+Downloads and requests, from step 6 of the same plan.
+
+### Fixed
+
+- **A resumed download could join two versions of a file (I-1).** The size,
+  `ETag` and `Last-Modified` the server gave are kept beside a partial
+  download, and it starts over when the file has changed since. ZeroPM was
+  exposed: its URL follows a branch, 0.0.3 and 0.0.4 have the same size, and
+  the check after the download only asked for a readable database. A partial
+  left by an earlier version of PROVESID is downloaded again.
+- **A partial download that was already complete was deleted (I-1)** and
+  fetched again. It is checked and used.
+- `datasets.fetch(progress=False)` still drew progress bars (I-1).
+- ZeroPM 0.0.10 would have counted as older than 0.0.4 (I-1).
+- `datasets.status()`, `plan()`, `missing()` and the clients with
+  `auto_download=False` failed with `PermissionError` where the data directory
+  did not exist and could not be created (I-1). Only a download creates it now.
+- `Retry-After: inf` blocked a host for the rest of the process (I-2). It is
+  ignored, as are `nan` and negative values, and no hold lasts longer than a
+  day.
+- The exception after several attempts could describe an earlier one (I-2): a
+  timeout followed by a 500 was reported as a timeout.
+- `host_limiter("host:443")` used `443` as the host (I-2).
+- **Requests were paced by the computer's clock**, which can jump, under WSL
+  for one. A jump back made the next request wait for as long as the jump; a
+  jump forward skipped the pause.
+
+### Added
+
+- `progress=` on `PubChemID`, `CompToxID`, `ChebiSDF`, `CheMBL` and `ZeroPM`,
+  on `PubChemID.download_database` and on `CheMBL.build_from_mysql_dump`.
+
+### Changed
+
+- `numpy` is no longer listed as a dependency. PROVESID does not import it, and
+  pandas installs it.
+- The tests that contact a live service are marked `api`, so
+  `pytest -m "not api"` runs without a network. The test header names the
+  databases used.
+
+Property parsing, asked for by vpmodel (findings.md F164), which loads PubChem's Henry's law
 constants and boiling points as a data source.
 
 ### Fixed
@@ -35,8 +360,6 @@ constants and boiling points as a data source.
 - `PubChemView.get_heading_annotations(heading)` and `get_annotation_page()`:
   one heading across every compound, through PUG-View's annotations service,
   with the depositor, the linked CIDs and the depositor's reference per value.
-- `PubChemView.CACHE_SCHEMA_VERSION` is 3, so no cached version-2 entry (with
-  its Henry's constants read as pressures) is served again.
 
 ## [0.9.0] - 2026-10-13
 

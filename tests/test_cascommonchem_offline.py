@@ -20,7 +20,6 @@ from provesid.cascommonchem import (
     CASCommonChemError,
     CASCommonChemNotFoundError,
     CASCommonChemTimeoutError,
-    _lookup_failed,
 )
 
 
@@ -41,8 +40,8 @@ class _FakeResponse:
 
 @pytest.fixture
 def cas():
-    """A client with a stub key and no cache, so stubs are never bypassed."""
-    client = CASCommonChem(api_key="test-key-not-a-real-one", use_cache=False)
+    """A client with a stub key, whose requests each test stubs."""
+    client = CASCommonChem(api_key="test-key-not-a-real-one")
     client._http.backoff = 0.0
     client._http.min_interval = 0.0
     return client
@@ -302,7 +301,7 @@ def test_a_rejected_key_is_never_retried(cas, monkeypatch):
 def test_a_busy_service_is_retried(cas, monkeypatch):
     """
     The module had no retry at all before the shared transport; a single 503
-    became a permanent "Internal Server Error" in the cache.
+    was reported as "Internal Server Error".
     """
     attempts = []
 
@@ -354,29 +353,10 @@ def test_no_requests_exception_reaches_the_caller(cas, monkeypatch):
 # --------------------------------------------------------------------------
 
 @pytest.mark.unit
-@pytest.mark.parametrize("result,skipped", [
-    ({"found": True, "rn": "7732-18-5"}, False),
-    ({"found": False, "status": "Timeout"}, True),
-    ({"found": False, "status": "Not Found"}, True),
-    ({"status": "Success"}, True),
-    (None, True),
-])
-def test_only_a_found_substance_is_cacheable(result, skipped):
-    """Absence and failure look the same from here, so neither is stored."""
-    assert _lookup_failed(result) is skipped
-
-
-@pytest.mark.unit
-def test_a_failed_lookup_is_retried_next_time(tmp_path, monkeypatch):
+def test_a_failed_lookup_is_retried_next_time(monkeypatch):
     """
     A throttled request must not become a permanent "no such CAS number".
     """
-    import provesid.cache as cache_module
-    from provesid.cache import CacheManager
-
-    probe = CacheManager(cache_dir=str(tmp_path / "cas"), service_name="cas")
-    monkeypatch.setitem(cache_module._service_caches, "cas", probe)
-
     client = CASCommonChem(api_key="test-key-not-a-real-one")
     client._http.backoff = 0.0
     client._http.min_interval = 0.0
@@ -394,7 +374,7 @@ def test_a_failed_lookup_is_retried_next_time(tmp_path, monkeypatch):
 
     assert client.cas_to_detail("7732-18-5")["found"] is False
     assert client.cas_to_detail("7732-18-5")["found"] is True, \
-        "the failure was served from the cache"
+        "the failure was remembered"
     assert len(attempts) == 2
 
 
@@ -412,35 +392,3 @@ def test_the_exceptions_catch_as_one_service_and_as_all_of_them():
     assert issubclass(CASCommonChemError, ServiceError)
     assert issubclass(CASCommonChemNotFoundError, NotFoundError)
     assert issubclass(CASCommonChemTimeoutError, ServiceTimeoutError)
-
-
-# --------------------------------------------------------------------------
-# The cache key
-# --------------------------------------------------------------------------
-
-@pytest.mark.unit
-def test_the_cache_key_is_stable_and_carries_the_schema_version():
-    """
-    An entry has to be findable in the next process, and retirable when its
-    content turns out to be wrong.
-    """
-    first = CASCommonChem(api_key="test-key-not-a-real-one")
-    second = CASCommonChem(api_key="test-key-not-a-real-one")
-
-    assert first.__cache_key__() == second.__cache_key__()
-    assert first.__cache_key__()[-1] == CASCommonChem.CACHE_SCHEMA_VERSION
-    assert CASCommonChem.CACHE_SCHEMA_VERSION >= 2, \
-        "version 1 entries cached failures as answers"
-
-
-@pytest.mark.unit
-def test_the_api_key_is_not_part_of_the_cache_key():
-    """
-    Two keys reach the same registry and get the same answer, so keying on the
-    key would only mean a new key starts from an empty cache.
-    """
-    one = CASCommonChem(api_key="key-one")
-    two = CASCommonChem(api_key="key-two")
-
-    assert one.__cache_key__() == two.__cache_key__()
-    assert "key-one" not in str(one.__cache_key__())

@@ -24,8 +24,8 @@ class TestOPSIN:
         """Test OPSIN initialization"""
         # The Cambridge host answers every request with a 301 to this one.
         assert opsin.base_url == "https://www.ebi.ac.uk/opsin/ws/"
-        assert opsin.use_cache is True
     
+    @pytest.mark.api
     def test_failure_carries_opsins_explanation(self, opsin):
         """A name OPSIN cannot parse comes back with the reason, not a blank."""
         result = opsin.get_id('notachemical12345')
@@ -54,7 +54,7 @@ class TestOPSIN:
             attempts.append(url)
             return _Busy()
 
-        fresh = OPSIN(use_cache=False)
+        fresh = OPSIN()
         fresh._http.backoff = 0.0
         monkeypatch.setattr(requests, "get", busy)
 
@@ -84,7 +84,7 @@ class TestOPSIN:
             attempts.append(url)
             return _Unparseable()
 
-        fresh = OPSIN(use_cache=False)
+        fresh = OPSIN()
         monkeypatch.setattr(requests, "get", unparseable)
 
         result = fresh.get_id('x')
@@ -106,6 +106,7 @@ class TestOPSIN:
         for key in expected_keys:
             assert empty_res[key] == ""
     
+    @pytest.mark.api
     def test_get_id_valid_iupac_name(self, opsin):
         """Test get_id with valid IUPAC names"""
         valid_names = [
@@ -152,6 +153,7 @@ class TestOPSIN:
             else:
                 pytest.fail(f"Unexpected status: {result['status']}")
     
+    @pytest.mark.api
     def test_get_id_specific_compounds(self, opsin):
         """Test get_id with specific well-known compounds"""
         # Test ethanol
@@ -171,6 +173,7 @@ class TestOPSIN:
         else:
             pytest.skip("OPSIN API not available or name not recognized")
     
+    @pytest.mark.api
     def test_get_id_invalid_names(self, opsin):
         """Test get_id with invalid IUPAC names"""
         invalid_names = [
@@ -197,6 +200,7 @@ class TestOPSIN:
                 assert result['smiles'] == '' or result['smiles'] is None
                 assert result['inchi'] == '' or result['inchi'] is None
     
+    @pytest.mark.api
     def test_get_id_timeout(self, opsin):
         """Test get_id with timeout parameter"""
         # Test with reasonable timeout
@@ -212,6 +216,7 @@ class TestOPSIN:
             # Timeout exception is acceptable
             pass
     
+    @pytest.mark.api
     def test_get_id_from_list_valid(self, opsin):
         """Test get_id_from_list with valid IUPAC names"""
         names = ['ethanol', 'methanol', 'benzene']
@@ -230,6 +235,7 @@ class TestOPSIN:
                 assert 'stdinchi' in result
                 assert 'stdinchikey' in result
     
+    @pytest.mark.api
     def test_get_id_from_list_mixed(self, opsin):
         """Test get_id_from_list with mix of valid and invalid names"""
         names = ['ethanol', 'invalid_name_xyz', 'benzene', 'not_a_chemical']
@@ -250,6 +256,7 @@ class TestOPSIN:
         assert isinstance(results, list)
         assert len(results) == 0
     
+    @pytest.mark.api
     def test_get_id_from_list_pause_time(self, opsin):
         """Test get_id_from_list with different pause times"""
         names = ['ethanol', 'methanol']
@@ -257,14 +264,14 @@ class TestOPSIN:
         import time
         
         # Test with no pause
-        start_time = time.time()
+        start_time = time.monotonic()
         results = opsin.get_id_from_list(names, pause_time=0)
-        no_pause_time = time.time() - start_time
+        no_pause_time = time.monotonic() - start_time
         
         # Test with pause
-        start_time = time.time()
+        start_time = time.monotonic()
         results_with_pause = opsin.get_id_from_list(names, pause_time=0.5)
-        with_pause_time = time.time() - start_time
+        with_pause_time = time.monotonic() - start_time
         
         # With pause should take longer (allowing for network variance)
         # This is a rough check since network timing can vary
@@ -276,6 +283,7 @@ class TestOPSIN:
         for result in results_with_pause:
             assert 'status' in result
     
+    @pytest.mark.api
     def test_complex_iupac_names(self, opsin):
         """Test get_id with complex IUPAC names"""
         complex_names = [
@@ -307,6 +315,7 @@ class TestOPSIN:
                 pytest.fail(f"Unexpected status for {name}: {result['status']}")
 
 
+@pytest.mark.api
 class TestOPSINIntegration:
     """Integration tests for OPSIN API"""
     
@@ -395,6 +404,7 @@ class TestOPSINErrorHandling:
     def opsin(self):
         return OPSIN()
     
+    @pytest.mark.api
     def test_network_timeout_handling(self, opsin):
         """Test handling of network timeouts"""
         # Test with very short timeout
@@ -406,6 +416,7 @@ class TestOPSINErrorHandling:
             # Timeout or connection error is expected
             assert 'timeout' in str(e).lower() or 'connection' in str(e).lower()
     
+    @pytest.mark.api
     def test_malformed_url_handling(self, opsin):
         """Test behavior with malformed URLs (indirectly)"""
         # Test with names that might cause URL encoding issues
@@ -438,6 +449,7 @@ class TestOPSINErrorHandling:
             assert result['message'] == 'empty name'
             assert result['iupac_name'] == name
     
+    @pytest.mark.api
     def test_very_long_names(self, opsin):
         """Test handling of very long compound names"""
         # Create a very long name
@@ -452,6 +464,7 @@ class TestOPSINErrorHandling:
             # URL too long or other request errors are acceptable
             assert any(keyword in str(e).lower() for keyword in ['url', 'request', 'long', 'size'])
     
+    @pytest.mark.api
     def test_unicode_and_special_characters(self, opsin):
         """Test handling of unicode and special characters"""
         unicode_names = [
@@ -471,6 +484,7 @@ class TestOPSINErrorHandling:
                 # Unicode encoding errors are acceptable
                 assert any(keyword in str(e).lower() for keyword in ['unicode', 'encoding', 'character'])
     
+    @pytest.mark.api
     def test_batch_processing_error_recovery(self, opsin):
         """Test that batch processing continues after individual failures"""
         # Mix of valid, invalid, and problematic names
@@ -504,24 +518,6 @@ if __name__ == "__main__":
 
 
 @pytest.mark.unit
-class TestOPSINCacheKey:
-    """The cache key has to be stable across processes, and retirable."""
-
-    def test_the_key_is_stable_and_carries_the_schema_version(self):
-        """
-        Version 1 entries were written by code that cached failures and never
-        read OPSIN's explanation, so they must not be served.
-        """
-        assert OPSIN().__cache_key__() == OPSIN().__cache_key__()
-        assert OPSIN().__cache_key__()[-1] == OPSIN.CACHE_SCHEMA_VERSION
-        assert OPSIN.CACHE_SCHEMA_VERSION >= 2
-
-    def test_the_key_carries_no_memory_address(self):
-        """The defect the cache-key fix was written for, pinned here too."""
-        assert "0x" not in str(OPSIN().__cache_key__())
-
-
-@pytest.mark.unit
 def test_pyopsin_list_gives_each_name_its_own_status(monkeypatch):
     """
     get_id computes one status for the whole list; get_id_from_list used to
@@ -533,7 +529,7 @@ def test_pyopsin_list_gives_each_name_its_own_status(monkeypatch):
     answers = {"ethanol": "C(C)O", "notachemical12345": "", "benzene": "C1=CC=CC=C1"}
     monkeypatch.setattr(
         opsin_module, "py2opsin",
-        lambda names, output_format, jar_fpath: [answers[name] for name in names],
+        lambda names, output_format, jar_fpath, tmp_fpath: [answers[name] for name in names],
     )
 
     records = PYOPSIN().get_id_from_list(list(answers))
@@ -568,7 +564,7 @@ def test_pyopsin_list_gives_each_name_its_own_cml(monkeypatch):
     import provesid.opsin as opsin_module
     from provesid.opsin import PYOPSIN
 
-    def fake_py2opsin(names, output_format, jar_fpath):
+    def fake_py2opsin(names, output_format, jar_fpath, tmp_fpath):
         if output_format == "CML":
             lines = _opsin_cml_lines([names] if isinstance(names, str) else names)
             return "".join(lines) if isinstance(names, str) else lines

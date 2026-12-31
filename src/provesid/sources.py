@@ -29,8 +29,8 @@ kind                    chebi   comptox  pubchem  zeropm  chembl  pubchem_online
 
 A gap means the source has no index for that identifier.  ``Search`` reaches
 it through an identifier it does have instead: ChEMBL through the SMILES
-another source found for a CAS number, ChEBI through the InChIKey of a SMILES
-query, and so on.  Those routes are the resolver's business, since they
+another source found for a CAS number, every source through the InChIKey of a
+SMILES query, and so on.  Those routes are the resolver's business, since they
 depend on what the other sources answered, so they live in ``search.py``.
 
 The online gaps are deliberate.  Neither service has a fuzzy or prefix search
@@ -110,6 +110,10 @@ class Query:
             identifier lookups, ``top_k_per_source`` for names and formulas.
         fuzzy_cutoff: Score cut-off in [0, 100] that ZeroPM's fuzzy name
             retrieval applies; only ``fuzzy_name`` reads it.
+        charged_atoms: How many charged atoms the query structure has, when
+            the query is one.  An InChIKey does not tell a zwitterion from
+            the neutral molecule; ChEBI has an entry for each, and this
+            decides which is meant.
 
     Examples:
         >>> Query("50-78-2").label
@@ -122,6 +126,7 @@ class Query:
     label: Optional[str] = None
     k: int = 1
     fuzzy_cutoff: float = 80.0
+    charged_atoms: int = 0
 
     def __post_init__(self) -> None:
         """Default ``label`` to ``value``."""
@@ -258,7 +263,10 @@ def chebi_skeleton_search(chebi: Any, skeleton: str) -> List[Dict[str, Any]]:
         skeleton: The 14-character InChIKey connectivity block.
 
     Returns:
-        Up to 20 matching compounds; empty on a miss or a failed scan.
+        Up to 20 matching compounds, one per InChIKey (see
+        [`get_ids_by_inchikey`][provesid.chebi_sdf.ChebiSDF.get_ids_by_inchikey]),
+        those whose only entry is a polymer last; empty on a miss or a failed
+        scan.
 
     Note:
         A scan of the whole InChIKey index, since it is a dict; a few tenths
@@ -270,15 +278,12 @@ def chebi_skeleton_search(chebi: Any, skeleton: str) -> List[Dict[str, Any]]:
         ['CHEBI:13719', 'CHEBI:15365']
     """
     try:
-        results = []
-        for inchikey, chebi_id in chebi.index.get("inchikey_to_id", {}).items():
-            if inchikey.startswith(skeleton):
-                compound = chebi.get_compound_by_id(chebi_id)
-                if compound:
-                    results.append(compound)
-                if len(results) >= 20:
-                    break
-        return results
+        best = [
+            ids[0] for inchikey, ids in chebi.index.get("inchikey_to_ids", {}).items()
+            if inchikey.startswith(skeleton)
+        ]
+        best.sort(key=chebi.is_polymer)
+        return chebi.get_compounds_by_ids(best[:20])
     except Exception as exc:
         log.warning("ChEBI skeleton search failed: %s", exc)
         return []
@@ -412,7 +417,7 @@ LOOKUPS: Dict[str, Dict[str, Lookup]] = {
         "cactus": _cactus,
     },
     "inchikey": {
-        "chebi": lambda c, q: _one(candidate_from_chebi_row, c.search_by_inchikey(q.value)),
+        "chebi": lambda c, q: _one(candidate_from_chebi_row, c.search_by_inchikey(q.value, q.charged_atoms)),
         "comptox": lambda c, q: _one(candidate_from_comptox_row, c.get_by_inchikey(q.value)),
         "pubchem": lambda c, q: _one(candidate_from_pubchem_row, c.get_by_inchikey(q.value)),
         "zeropm": lambda c, q: _zeropm_table(q.label, c.get_id_table_from_inchikey(q.value)),

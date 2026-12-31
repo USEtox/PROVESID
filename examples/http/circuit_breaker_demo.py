@@ -55,7 +55,7 @@ def throttled_pubchem(url, **kwargs):
 requests.get = throttled_pubchem
 
 api = PubChemAPI()
-view = PubChemView(use_cache=False)
+view = PubChemView()
 
 print("1. The first call is refused, and learns the hold:")
 start = time.perf_counter()

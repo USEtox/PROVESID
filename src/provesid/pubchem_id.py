@@ -342,6 +342,7 @@ class PubChemID(SQLiteClient):
         redownload: bool = False,
         api: Optional['PubChemAPI'] = None,
         source: str = "ftp",
+        progress: bool = True,
     ):
         """
         Initialize PubChemID database connection.
@@ -371,6 +372,8 @@ class PubChemID(SQLiteClient):
                 on top of the download time. ``"zenodo"`` downloads a 2.2 GB
                 prebuilt copy. It describes an acquisition, not a file: a
                 database already on disk is opened whichever way it was made.
+            progress (bool): Show progress bars while downloading and building.
+                Default is True.
 
         Raises:
             ValueError: If ``source`` is not one of
@@ -394,10 +397,11 @@ class PubChemID(SQLiteClient):
         self.logger = logging.getLogger(__name__)
         self.source = self._validate_source(source)
         self.db_url = db_url or self.DEFAULT_DB_URL
+        self.progress = progress
         self._api = api
 
         if db_path is None:
-            base_dir = data_dir or user_dataset_path()
+            base_dir = data_dir or user_dataset_path(ensure_exists=False)
             db_path = os.path.join(base_dir, self.DEFAULT_DB_NAME)
 
         self.db_path = os.path.abspath(os.path.expanduser(db_path))
@@ -455,11 +459,11 @@ class PubChemID(SQLiteClient):
             from .pubchem_ftp import build_pubchem_id_db
 
             self.logger.info("Building the PubChem ID database from PubChem's FTP site")
-            build_pubchem_id_db(self.db_path, force=force)
+            build_pubchem_id_db(self.db_path, force=force, progress=self.progress)
         else:
             self.logger.info("Downloading the PubChem ID database from Zenodo")
             self.download_database(db_path=self.db_path, zenodo_url=self.db_url,
-                                   force=force)
+                                   force=force, progress=self.progress)
 
     def _available_offline_properties(self) -> Dict[str, str]:
         """
@@ -481,6 +485,7 @@ class PubChemID(SQLiteClient):
         db_path: Optional[str] = None,
         zenodo_url: Optional[str] = None,
         force: bool = False,
+        progress: bool = True,
     ) -> str:
         """
         Download PubChem ID database from Zenodo --- the ``source="zenodo"`` route.
@@ -501,6 +506,7 @@ class PubChemID(SQLiteClient):
             zenodo_url (str, optional): URL to download from. If None, uses default Zenodo URL.
                                        Format: https://zenodo.org/record/XXXXXX/files/pubchem_id.db
             force (bool): If True, overwrite an existing local database file.
+            progress (bool): Show a progress bar. Default is True.
 
         Returns:
             (str): Path to the downloaded database file
@@ -526,7 +532,7 @@ class PubChemID(SQLiteClient):
 
         if db_path is None:
             db_path = os.path.join(
-                user_dataset_path(),
+                user_dataset_path(ensure_exists=False),
                 PubChemID.DEFAULT_DB_NAME,
             )
         else:
@@ -557,6 +563,7 @@ class PubChemID(SQLiteClient):
             zenodo_url or PubChemID.DEFAULT_DB_URL,
             db_path,
             verify=must_be_the_compounds_database,
+            progress=progress,
             description="PubChem ID database",
             log=logger,
         )
@@ -628,8 +635,9 @@ class PubChemID(SQLiteClient):
 
         Returns:
             (dict): The [`get_by_cid`][provesid.pubchem_id.PubChemID.get_by_cid]
-                record, or None if not found. A CAS
-            number PubChem gives to several compounds returns the first one.
+                record, or None if not found. PubChem gives 1% of the CAS
+                numbers to several compounds; this is the first of
+                [`get_all_by_cas`][provesid.pubchem_id.PubChemID.get_all_by_cas].
 
         Examples:
             >>> db = PubChemID()
@@ -639,16 +647,44 @@ class PubChemID(SQLiteClient):
             >>> db.get_by_cas("50782") is None       # the hyphens are required
             True
         """
+        for cid in self._cids_with_cas(cas):
+            return self.get_by_cid(cid)
+        return None
+
+    def get_all_by_cas(self, cas: str) -> List[Dict[str, Any]]:
+        """
+        Get every compound PubChem lists under a CAS Registry Number.
+
+        Usually one. Where there are more, they are forms of one substance
+        that depositors gave the same number, such as other stereochemistry,
+        or a salt and its acid.
+
+        Args:
+            cas (str): CAS Registry Number (e.g., "50-78-2")
+
+        Returns:
+            (list): One [`get_by_cid`][provesid.pubchem_id.PubChemID.get_by_cid]
+                record per compound, in database order, which is not a
+                ranking. Empty if the number is not found.
+
+        Examples:
+            >>> db = PubChemID()
+            >>> [record['cid'] for record in db.get_all_by_cas("50-78-2")]
+            [2244]
+            >>> db.get_all_by_cas("0-00-0")
+            []
+        """
+        records = [self.get_by_cid(cid) for cid in self._cids_with_cas(cas)]
+        return [record for record in records if record]
+
+    def _cids_with_cas(self, cas: str) -> List[int]:
+        """The CIDs listed under a CAS number, each once, in database order."""
         cursor = self.conn.cursor()
         cursor.execute("""
-            SELECT cid FROM cas_numbers WHERE cas = ? LIMIT 1
+            SELECT cid FROM cas_numbers WHERE cas = ?
+            GROUP BY cid ORDER BY MIN(id)
         """, (cas,))
-
-        row = cursor.fetchone()
-        if not row:
-            return None
-
-        return self.get_by_cid(row[0])
+        return [row[0] for row in cursor.fetchall()]
 
     def get_by_inchikey(self, inchikey: str) -> Optional[Dict[str, Any]]:
         """
@@ -869,7 +905,9 @@ class PubChemID(SQLiteClient):
             cas: CAS Registry Number, with hyphens.
 
         Returns:
-            The CID, or None if the CAS number is not in the database.
+            The CID, or None if the CAS number is not in the database. The
+            first of several, as in
+            [`get_by_cas`][provesid.pubchem_id.PubChemID.get_by_cas].
 
         Examples:
             >>> db = PubChemID()

@@ -22,10 +22,10 @@ CAS_API_KEY = os.environ.get('CAS_API_KEY')  # Fallback for local testing
 CAS_API_KEY_FILE = os.environ.get('CAS_API_KEY_FILE')
 
 # Skip all tests if no API key is available
-pytestmark = pytest.mark.skipif(
+pytestmark = [pytest.mark.api, pytest.mark.skipif(
     not CCC_API_KEY and not CAS_API_KEY and not CAS_API_KEY_FILE,
     reason="CAS API key not available. Set CCC_API_KEY, CAS_API_KEY environment variable or CAS_API_KEY_FILE path."
-)
+)]
 
 
 class TestCASCommonChem:

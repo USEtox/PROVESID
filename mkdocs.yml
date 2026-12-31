@@ -35,7 +35,6 @@ nav:
     - Using the local databases directly: guide/local-databases.md
     - Experimental properties from PubChem: guide/experimental-properties.md
     - Network behaviour: guide/network.md
-    - Caching: guide/caching.md
     - API keys: guide/api-keys.md
     - Chebifier taxonomy: guide/chebifier.md
   # The tutorials live in examples/, not docs/: scripts/mkdocs_hooks.py
@@ -54,6 +53,7 @@ nav:
   - API Reference:
     - Overview: api/index.md
     - Search: api/search.md
+    - Parents: api/parents.md
     - Datasets: api/datasets.md
     - Offline databases:
       - PubChemID: api/pubchem_id.md
@@ -73,7 +73,7 @@ nav:
     - Taxonomy: api/taxonomy.md
     - Infrastructure:
       - HTTP transport: api/http.md
-      - Cache: api/cache.md
+      - Stored predictions: api/cache.md
       - Configuration: api/config.md
       - Utilities: api/utilities.md
 

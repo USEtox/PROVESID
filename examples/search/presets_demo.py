@@ -6,7 +6,7 @@ is returned.  ``Search.PRESETS`` bundles them into three named policies:
 - ``"balanced"`` (the default): exact matching, one row per query.
 - ``"strict"``: as balanced, but only structures two independent databases
   agree on (``min_source_support=2``).
-- ``"recall"``: fuzzy names, InChIKey-skeleton and Tanimoto widening, ZeroPM
+- ``"recall"``: fuzzy names and InChIKey-skeleton widening, ZeroPM
   queried, and every plausible compound returned (``n_hits="all"``).
 
 Any argument passed explicitly overrides the preset, and every result frame

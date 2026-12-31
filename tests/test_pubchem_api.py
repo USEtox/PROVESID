@@ -5,10 +5,13 @@ Test script for the PubChem API implementation
 
 import sys
 import os
+
+import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), 'src'))
 
 from provesid.pubchem import PubChemAPI, CompoundProperties, PubChemNotFoundError
 
+@pytest.mark.api
 def test_basic_functionality():
     """Test basic API functionality"""
     print("Testing PubChem API implementation...")

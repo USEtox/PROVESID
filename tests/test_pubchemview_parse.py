@@ -302,7 +302,7 @@ def test_every_alias_target_is_convertible_or_deliberate():
     unconvertible = {target for target in UNIT_ALIASES.values()
                      if target not in UNIT_TO_SI}
     assert unconvertible <= {"%", "% w/w", "% v/v", "ppm", "ppb",
-                             "g/100g", "hPa", "MPa", "kg/L", "cSt",
+                             "g/100g", "mg/100g", "hPa", "MPa", "kg/L", "cSt",
                              "mol/(kg·bar)"} | set(UNIT_TO_SI)
 
 
@@ -694,3 +694,292 @@ def test_pressure_straight_after_the_temperature(text, value, pressure):
     if value is not ...:
         assert v.value == value
     assert v.pressure_pa == pytest.approx(pressure)
+
+
+# --------------------------------------------------------------------------
+# Misread statements (opus_audit.md, P-1 to P-12)
+# --------------------------------------------------------------------------
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, value", [
+    ("Relative density (water = 1): 0.79", "Density", 0.79),
+    ("Relative density (water = 1): 1", "Density", 1.0),
+    ("Relative vapor density  (air = 1): 5.5", "Vapor Density", 5.5),
+    ("11.7 (Air = 1)", "Vapor Density", 11.7),
+    ("1.695 (Air = 1.29)", "Vapor Density", 1.695),
+    ("(AIR= 1) AT BOILING POINT OF CYCLOPENTADIENE 2.3", "Vapor Density", 2.3),
+])
+def test_reference_substance_is_not_the_density(text, heading, value):
+    """P-1: ``(water = 1)`` says what the density is relative to."""
+    assert parse_value(text, heading).value == value
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", ["Relative density (water = 1):", "(Air= 1)"])
+def test_reference_substance_alone_is_no_value(text):
+    assert not parse_value(text, "Density").is_numeric
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, unit, si, unit_si", [
+    ("0.013 mPa at 25 °C", "Vapor Pressure", "mPa", 1.3e-5, "Pa"),
+    ("0.079 MPa at 77 °F", "Vapor Pressure", "MPa", 7.9e4, "Pa"),
+    ("1.056 mPa-s", "Viscosity", "mPa·s", 1.056e-3, "Pa·s"),
+    ("1.074 mPa*s at 20 °C", "Viscosity", "mPa·s", 1.074e-3, "Pa·s"),
+    ("38 mPa-sec at 25 °C", "Viscosity", "mPa·s", 0.038, "Pa·s"),
+    ("2.09X10-3 Pa-s at 317.65 deg K", "Viscosity", "Pa·s", 2.09e-3, "Pa·s"),
+    ("21.29 uPa-sec at 300 K", "Viscosity", "µPa·s", 2.129e-5, "Pa·s"),
+    ("Less than 133 Pascals at 20 °C", "Vapor Pressure", "Pa", 133.0, "Pa"),
+])
+def test_millipascal_value_is_not_megapascal(text, heading, unit, si, unit_si):
+    """P-2: only case tells mPa from MPa, and they differ by 10^9."""
+    parsed = parse_value(text, heading)
+
+    assert parsed.unit == unit
+    assert parsed.value_si == pytest.approx(si)
+    assert parsed.unit_si == unit_si
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("unit", ["mpa", "MPA"])
+def test_a_pascal_unit_of_unknown_case_is_not_converted(unit):
+    parsed = parse_value(f"3 {unit}", "Vapor Pressure")
+
+    assert parsed.value == 3.0
+    assert parsed.value_si is None
+
+
+@pytest.mark.unit
+def test_a_pressure_is_not_a_viscosity():
+    """``mPa`` under "Viscosity" is a garbled mPa·s: reported, not converted."""
+    parsed = parse_value("0.00782 mPa", "Viscosity")
+
+    assert (parsed.value, parsed.unit, parsed.value_si) == (0.00782, "mPa", None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, value", [
+    (".802 @ 20°C", "Density", 0.802),                                 # P-3
+    ("-.35", "LogP", -0.35),
+    ("log Kow = - 0.02", "LogP", -0.02),                               # P-7
+    ("- 7 °C", "Flash Point", -7.0),
+    ("0,44 mPa*s at 20 °C", "Viscosity", 0.44),                        # P-8
+    ("66,4 °C", "Boiling Point", 66.4),
+    ("O.44 mPa*s at 20 °C", "Viscosity", 0.44),                        # P-9
+    ("2.5 x 10^-5 mm Hg at 25 °C", "Vapor Pressure", 2.5e-5),          # P-10
+    ("2.5 × 10⁻⁵ mm Hg at 25 °C", "Vapor Pressure", 2.5e-5),
+    ("8.5x10(-3) mmHg", "Vapor Pressure", 8.5e-3),
+    ("4.0 x 10 (-2) mol/l, at pH 5.1 and 25 °C.", "Solubility", 4.0e-2),
+    ("10^-5 mm Hg", "Vapor Pressure", 1e-5),
+    ("Less than 10-5 mbar at 20 °C", "Vapor Pressure", 1e-5),
+    ("In water, 4,600 mg/L", "Solubility", 4600.0),
+    ("[n]D/20 1,380", "Refractive Index", 1.380),
+    ("0.020 75 cP at 25 °C", "Viscosity", 0.02075),
+    ("1.822 25 °C/4 °C", "Density", 1.822),
+])
+def test_number_notations(text, heading, value):
+    assert parse_value(text, heading).value == pytest.approx(value)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, low, high, unit", [
+    ("MP: 145-147 °C", "Melting Point", 145.0, 147.0, "°C"),
+    ("Melting point: 275-280 °F", "Melting Point", 275.0, 280.0, "°F"),
+    ("132 °C to 135 °C", "Melting Point", 132.0, 135.0, "°C"),
+    ("BP: 186-8 °C @ 15 mm Hg", "Boiling Point", 186.0, 188.0, "°C"),
+    ("Between 146 °C and 150 °C", "Melting Point", 146.0, 150.0, "°C"),
+    ("Vapor pressure, kPa at 20 °C: 0.2-0.6", "Vapor Pressure", 0.2, 0.6, "kPa"),
+    ("Between 7,0 and 9,0 (1 % aqueous solution)", "pH", 7.0, 9.0, None),
+])
+def test_labelled_range_keeps_both_ends(text, heading, low, high, unit):
+    """P-4: the upper bound was lost, and the unit with it."""
+    parsed = parse_value(text, heading)
+
+    assert parsed.value is None
+    assert (parsed.value_min, parsed.value_max, parsed.unit) == (low, high, unit)
+
+
+@pytest.mark.unit
+def test_pointer_to_hsdb_is_not_a_statement():
+    """P-5."""
+    parsed = parse_value("For more Solubility (Complete) data for NITROGLYCERIN (6 total), "
+                         "please visit the HSDB record page.", "Solubility")
+
+    assert not parsed.is_numeric
+    assert parsed.qualitative is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, unit, si", [
+    ("28 mg/100 mL", "Solubility", "mg/100mL", 0.28),                  # P-6
+    ("5.46 G/100 CC WATER", "Solubility", "g/100mL", 54.6),
+    ("234 g/100 g water at 10 °C", "Solubility", "g/100g", None),
+    ("1268.6 kg/cu m", "Density", "kg/m³", 1268.6),                    # P-12
+    ("0.9941 g/cm cu at 20 °C", "Density", "g/cm³", 994.1),
+    ("48.7 lb/cu ft", "Density", "lb/ft³", 780.0992),
+    ("8.7 lb/gal", "Density", "lb/gal", 1042.4899),
+    ("26.17 dynes/cm at 25 °C", "Surface Tension", "dyn/cm", 0.02617),
+    ("0.018 lb/sq in at 210 °F", "Vapor Pressure", "psi", 124.1056),
+])
+def test_units_of_several_words(text, heading, unit, si):
+    parsed = parse_value(text, heading)
+
+    assert parsed.unit == unit
+    assert parsed.value_si == (pytest.approx(si, rel=1e-6) if si else None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading", [
+    ("None (EPA, 1998)", "Flash Point"),
+    ("Not flammable. (USCG, 1999)", "Autoignition Temperature"),
+    ("Decomposes (NTP, 1992)", "Boiling Point"),
+    ("Negligible (NTP, 1992)", "Vapor Pressure"),
+    ("Heavier than air (EPA, 1998) (Relative to Air)", "Vapor Density"),
+])
+def test_citation_year_is_not_a_value(text, heading):
+    """P-11: "Not flammable" had a flash point near 2000 °C."""
+    assert not parse_value(text, heading).is_numeric
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, value, unit", [
+    ("[ERG 2016] -14 °C", "Flash Point", -14.0, "°C"),
+    ("54 °F (EPA, 1998)", "Flash Point", 54.0, "°F"),
+    ("Approx 2000 °C", "Boiling Point", 2000.0, "°C"),
+    ("1992 °C", "Melting Point", 1992.0, "°C"),
+    ("1100C (2012F)", "Boiling Point", 1100.0, "°C"),
+])
+def test_values_next_to_or_like_a_year_are_kept(text, heading, value, unit):
+    parsed = parse_value(text, heading)
+
+    assert (parsed.value, parsed.unit) == (value, unit)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, process, low, high", [
+    ("Decomposes at 261 °F (NTP, 1992)", "Boiling Point", "decomposition", 127.2222, 127.2222),
+    # the same temperature on the other scale must not become the value
+    ("Decomposes at 225°C (437°F)", "Melting Point", "decomposition", 225, 225),
+    ("Decomposes at 118-119 °C", "Boiling Point", "decomposition", 118, 119),
+    ("Decomposes above 482.0 °F (USCG, 1999)", "Boiling Point", "decomposition", 250, None),
+    ("Decomposes <680 °F (NTP, 1992)", "Boiling Point", "decomposition", None, 360),
+    ("No melting point; decomposes at >345 °C", "Melting Point", "decomposition", 345, None),
+    ("Decomposes without melting at 550 °F (NTP, 1992)", "Melting Point", "decomposition", 287.7778, 287.7778),
+    ("Decomposes below the boiling point at 260 °C", "Boiling Point", "decomposition", 260, 260),
+    ("Decomposes at 75", "Melting Point", "decomposition", 75, 75),
+    ("Sublimes at 135 °C", "Boiling Point", "sublimation", 135, 135),
+])
+def test_another_process_is_never_the_value(text, heading, process, low, high):
+    """P-11: a decomposition temperature is not a boiling point."""
+    parsed = parse_value(text, heading)
+
+    assert not parsed.is_numeric
+    assert parsed.temperature_c is None
+    assert parsed.process == process
+    assert parsed.process_min_c == (None if low is None else pytest.approx(low))
+    assert parsed.process_max_c == (None if high is None else pytest.approx(high))
+
+
+@pytest.mark.unit
+def test_value_and_process_in_one_statement():
+    parsed = parse_value("463.1 °F at 760 mmHg (Decomposes at 446 °F) (USCG, 1999)", "Boiling Point")
+
+    assert (parsed.value, parsed.unit) == (463.1, "°F")
+    assert (parsed.process, parsed.process_min_c) == ("decomposition", pytest.approx(230.0))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, value", [
+    ("Boils at 100 °C", "Boiling Point", 100.0),
+    ("Begins to melt at 183 °C with decomposition", "Melting Point", 183.0),
+    ("AT 758 MM HG IT BOILS AT 193 °C WITH DECOMPOSITION", "Boiling Point", 193.0),
+    ("Solidifies at -28 °C", "Melting Point", -28.0),
+    ("218 °C (decomposes)", "Melting Point", 218.0),
+    ("Decomposes at 100 °C", "Decomposition", 100.0),
+    ("Melts with decomposition at 190 °C.", "Decomposition", 190.0),
+    ("At about 825 °C it decomposes into calcium oxide", "Decomposition", 825.0),
+])
+def test_at_clause_can_be_the_value(text, heading, value):
+    """The temperature after "at" is the value when the verb fits the heading."""
+    parsed = parse_value(text, heading)
+
+    assert parsed.value == value
+    assert parsed.process is None
+    assert parsed.temperature_c is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading", [
+    ("Explodes at 205-215 °C", "Boiling Point"),
+    ("When heated to decomposition it emits toxic fumes of Na2O.", "Decomposition"),
+    ("DT50 1-7 days (pH 7), <1 hr (pH 9). Aqueous solns degraded by uv light.", "Decomposition"),
+    ("May be heated to 200 °C for 72 hr without decomposition.", "Decomposition"),
+    ("Miscible in n-hexane, 2-propanol, toluene", "Solubility"),
+    ("Soluble in water ... forms sulfurous acid (H2SO3)", "Solubility"),
+    ("Solubility in water, g/100ml at 20 °C: none", "Solubility"),
+    ("Insoluble in water at 25 deg C", "Solubility"),
+    ("No pKa evident in pH range 2-12", "Dissociation Constants"),
+])
+def test_numbers_that_are_not_the_value(text, heading):
+    assert not parse_value(text, heading).is_numeric
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, value", [
+    ("MAX ABSORPTION: 260 NM (LOG E= 4.0); INDEX OF REFRACTION: 1.6358 @ 80 °C/D",
+     "Refractive Index", 1.6358),
+    ("MW: 299. pKa1 8.2; pKa2 11.3", "Dissociation Constants", 8.2),
+    ("BP: 293 °C. Specific gravity: 0.950 at 20 °C/20 °C", "Boiling Point", 293.0),
+    ("Specific gravity: 0.950 at 20 °C/20 °C. BP: 293 °C. FP: -10 °C", "Boiling Point", 293.0),
+    ("pH of 0.5% aqueous solution = 5.3", "pH", 5.3),
+    ("Kow = 1600 at 24 °C (log Kow = 3.20)", "LogP", 3.2),
+])
+def test_number_after_the_name_of_the_property(text, heading, value):
+    """In a long statement the first number often belongs to another property."""
+    assert parse_value(text, heading).value == value
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", ["135 C", "135C", "135 degrees C", "135 deg. C", "135 °C",
+                                  "135 degrees Celsius", "135 Celsius", "275 degrees Fahrenheit"])
+def test_celsius_spellings(text):
+    assert parse_value(text, "Melting Point").value_si == pytest.approx(408.15)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text, heading, operator", [
+    ("140 °C (< 1 mm Hg)", "Boiling Point", None),
+    ("306 °F ; 258 °F for concentrations greater than 52%", "Boiling Point", None),
+    ("Not less than 5,0 and not more than 8,5 (1 % colloidal solution)", "pH", ">="),
+    ("Not more than 200 mPa.s", "Viscosity", "<="),
+    (">/= 500 °C", "Autoignition Temperature", ">="),
+    ("BELOW 80 °F", "Flash Point", "<"),
+    ("Approximately 225 °C (decomposes)", "Boiling Point", "~"),
+    ("Sold in America. 5 g/L", "Solubility", None),
+])
+def test_operator_belongs_to_the_value(text, heading, operator):
+    assert parse_value(text, heading).operator == operator
+
+
+@pytest.mark.unit
+def test_measurement_temperature_belongs_to_the_value():
+    """Not the first in the string, and not a decomposition temperature."""
+    parsed = parse_value("Specific gravity: 1.334 at 25 °C/4 °C; VP: 5.3 mm Hg at 20 °C", "Vapor Pressure")
+    assert (parsed.value, parsed.temperature_c) == (5.3, 20.0)
+
+    parsed = parse_value("Density: 1.713; decomposes at 540 °C /Tetrahydrate/", "Density")
+    assert (parsed.value, parsed.temperature_c) == (1.713, None)
+
+
+@pytest.mark.unit
+def test_measurement_temperature_range_is_its_midpoint():
+    assert parse_value("1.6X10-7 mm Hg at 20-25 °C", "Vapor Pressure").temperature_c == 22.5
+
+
+@pytest.mark.unit
+def test_second_unit_of_a_vapour_pressure_is_not_a_condition():
+    parsed = parse_value("0.5 mm Hg (67 Pa) at 25 °C", "Vapor Pressure")
+
+    assert parsed.value == 0.5
+    assert parsed.pressure_pa is None
+    assert parsed.conditions is None

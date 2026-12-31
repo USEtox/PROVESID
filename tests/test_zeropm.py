@@ -16,7 +16,7 @@ from unittest.mock import patch, MagicMock
 # Add the src directory to the path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'src'))
 
-from provesid.zeropm import ZeroPM
+from provesid.zeropm import CAS_TABLE_COLUMNS, ZeroPM
 
 
 class TestZeroPMInitialization:
@@ -446,7 +446,7 @@ class TestZeroPMCASMethods:
         assert isinstance(df, pd.DataFrame)
         
         # Check that the DataFrame has the expected columns
-        expected_columns = {'cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'}
+        expected_columns = set(CAS_TABLE_COLUMNS)
         assert set(df.columns) == expected_columns
         
         # Check that all rows have the same CAS
@@ -502,7 +502,7 @@ class TestZeroPMCASMethods:
         assert isinstance(df, pd.DataFrame)
         
         # Check that the DataFrame has the expected columns
-        expected_columns = {'cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'}
+        expected_columns = set(CAS_TABLE_COLUMNS)
         assert set(df.columns) == expected_columns
         
         # Check that we have data for both CAS numbers
@@ -522,7 +522,7 @@ class TestZeroPMCASMethods:
         # Should return an empty DataFrame with the correct columns
         assert isinstance(df, pd.DataFrame)
         assert len(df) == 0
-        expected_columns = {'cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'}
+        expected_columns = set(CAS_TABLE_COLUMNS)
         assert set(df.columns) == expected_columns
     
     def test_batch_get_id_table_from_cas_nonexistent_list(self, zpm):

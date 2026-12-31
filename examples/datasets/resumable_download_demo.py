@@ -23,6 +23,7 @@ Run with::
 
 import hashlib
 import http.server
+import json
 import logging
 import os
 import sqlite3
@@ -103,15 +104,17 @@ def main():
 
     # ── 2. Resuming a partial file from a previous run ───────────────────────
     # This is what an interrupted session leaves on disk: the bytes, and a
-    # marker naming the URL they came from.  download_file resumes a partial
-    # only when that URL matches, so a .part left by some other download is
-    # discarded rather than spliced onto this one.
+    # marker describing the file they are the beginning of: its URL, and the
+    # size, ETag and Last-Modified the server gave.  download_file resumes a
+    # partial only when the server still describes the file that way, so a
+    # .part left by some other download is discarded rather than spliced onto
+    # this one.  Only the URL and the size are written here.
     print("\n2. Resuming a .part file left by an earlier run:")
     os.remove(dest)
     with open(dest + ".part", "wb") as handle:
         handle.write(PAYLOAD[:700_000])
     with open(dest + ".part.source", "w") as handle:
-        handle.write(url)
+        json.dump({"url": url, "size": len(PAYLOAD)}, handle)
     download_file(url, dest, progress=False)
     print(f"    intact: {open(dest, 'rb').read() == PAYLOAD}")
 
@@ -121,8 +124,19 @@ def main():
     with open(dest + ".part", "wb") as handle:
         handle.write(b"bytes from some other dataset")
     with open(dest + ".part.source", "w") as handle:
-        handle.write("http://example.invalid/something-else.bin")
+        json.dump({"url": "http://example.invalid/something-else.bin"}, handle)
     download_file(url, dest, progress=False)
+    print(f"    intact: {open(dest, 'rb').read() == PAYLOAD}")
+
+    # So is one whose file has been replaced on the server since.  ZeroPM is
+    # the dataset this matters for: its URL follows a branch.
+    print("\n2c. A .part file left by an *earlier version* of this file:")
+    os.remove(dest)
+    with open(dest + ".part", "wb") as handle:
+        handle.write(bytes(700_000))
+    with open(dest + ".part.source", "w") as handle:
+        json.dump({"url": url, "size": 900_000}, handle)
+    download_file(url, dest, progress=False, backoff=0)
     print(f"    intact: {open(dest, 'rb').read() == PAYLOAD}")
 
     # ── 3. A published checksum ──────────────────────────────────────────────

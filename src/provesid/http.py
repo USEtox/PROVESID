@@ -29,6 +29,7 @@ Examples:
 
 import email.utils
 import logging
+import re
 import threading
 import time
 from enum import Enum
@@ -116,8 +117,8 @@ class RateLimitError(ServiceError):
     """
     The service kept throttling the request until the retry budget ran out.
 
-    Raised only when every attempt was refused with a rate-limit response; a
-    429 that clears on a later attempt is invisible to the caller.
+    Raised when the last attempt was still refused with a rate-limit response;
+    a 429 that clears on a later attempt is invisible to the caller.
 
     Examples:
         >>> issubclass(RateLimitError, ServiceError)
@@ -128,7 +129,7 @@ class RateLimitError(ServiceError):
 
 class ServiceTimeoutError(ServiceError):
     """
-    Every attempt timed out or the connection could not be made.
+    The last attempt the retry budget allowed timed out or could not connect.
 
     Examples:
         >>> issubclass(ServiceTimeoutError, ServiceError)
@@ -202,6 +203,12 @@ def default_classify(response: requests.Response) -> Outcome:
     return Outcome.RETRY
 
 
+_DELAY_SECONDS = re.compile(r"[0-9]+(\.[0-9]+)?")
+"""A ``Retry-After`` given in seconds. The standard allows whole numbers only;
+a fraction is accepted because its meaning is clear.
+"""
+
+
 def retry_after_seconds(response: requests.Response) -> Optional[float]:
     """
     Read a ``Retry-After`` header, in either form the standard allows.
@@ -215,13 +222,17 @@ def retry_after_seconds(response: requests.Response) -> Optional[float]:
         response: The response whose headers to read.
 
     Returns:
-        The wait in seconds, or None when the header is absent, unparseable
-        or in the past.
+        The wait in seconds, or None when the header is absent, names a date
+        in the past, or is neither a number of seconds nor a date ---
+        ``inf``, ``nan`` and negative numbers included.
 
     Examples:
         >>> class R: headers = {"Retry-After": "12"}
         >>> retry_after_seconds(R())
         12.0
+        >>> class R: headers = {"Retry-After": "inf"}
+        >>> retry_after_seconds(R()) is None
+        True
         >>> class R: headers = {}
         >>> retry_after_seconds(R()) is None
         True
@@ -234,10 +245,8 @@ def retry_after_seconds(response: requests.Response) -> Optional[float]:
         return None
 
     raw = str(raw).strip()
-    try:
-        return max(0.0, float(raw))
-    except ValueError:
-        pass
+    if _DELAY_SECONDS.fullmatch(raw):
+        return float(raw)
 
     try:
         when = email.utils.parsedate_to_datetime(raw)
@@ -247,6 +256,13 @@ def retry_after_seconds(response: requests.Response) -> Optional[float]:
         return None
     delay = when.timestamp() - time.time()
     return delay if delay > 0 else None
+
+
+MAX_HOLD = 24 * 60 * 60.0
+"""The longest a ``Retry-After`` holds a host, in seconds: one day. A longer
+one is more likely a mistake than a plan, and a process that runs for longer
+than this only has to be refused once more to learn it again.
+"""
 
 
 class RateLimiter:
@@ -278,6 +294,12 @@ class RateLimiter:
     without asking --- see
     [`HTTPClient.request`][provesid.http.HTTPClient.request].
 
+    Waits are measured with `time.monotonic`, which only moves forward. The
+    wall clock can jump --- WSL corrects it after the machine sleeps, for
+    one --- and a pause measured with it would be too short, or as long as the
+    jump. The two attributes below are wall-clock times, for a person to read;
+    nothing is measured with them.
+
     Args:
         host: The host this clock belongs to, for messages. None for a
             client's private clock.
@@ -287,8 +309,9 @@ class RateLimiter:
         last_request_time: When any client last asked this host, as a Unix
             timestamp; 0.0 before the first request.
         not_before: The Unix time before which the host has asked not to be
-            asked; 0.0 when it has asked for nothing. Only ever moves later,
-            until [`release`][provesid.http.RateLimiter.release] clears it.
+            asked; 0.0 when it has asked for nothing. A shorter hold never
+            replaces a longer one;
+            [`release`][provesid.http.RateLimiter.release] clears it.
 
     Examples:
         >>> limiter = RateLimiter()
@@ -313,6 +336,10 @@ class RateLimiter:
         self._hold_lock = threading.Lock()
         self.last_request_time = 0.0
         self.not_before = 0.0
+        # The same two moments on the monotonic clock, whose zero is
+        # arbitrary, so "never" has to be None.
+        self._last_request: Optional[float] = None
+        self._hold_ends: Optional[float] = None
 
     def wait(self, min_interval: float) -> float:
         """
@@ -333,15 +360,17 @@ class RateLimiter:
 
         Examples:
             >>> limiter = RateLimiter()
-            >>> first = limiter.wait(0.05)
-            >>> limiter.wait(0.05) - first >= 0.045
+            >>> start = time.monotonic()
+            >>> _ = limiter.wait(0.05), limiter.wait(0.05)
+            >>> time.monotonic() - start >= 0.045
             True
         """
         with self._lock:
-            if min_interval > 0:
-                elapsed = time.time() - self.last_request_time
-                if elapsed < min_interval:
-                    time.sleep(min_interval - elapsed)
+            if min_interval > 0 and self._last_request is not None:
+                remaining = self._last_request + min_interval - time.monotonic()
+                if remaining > 0:
+                    time.sleep(remaining)
+            self._last_request = time.monotonic()
             self.last_request_time = time.time()
             return self.last_request_time
 
@@ -356,7 +385,9 @@ class RateLimiter:
         request.
 
         Args:
-            seconds: How long, from now. 0 or less records nothing.
+            seconds: How long, from now. 0 or less, or ``nan``, records
+                nothing. More than [`MAX_HOLD`][provesid.http.MAX_HOLD] is
+                recorded as that.
 
         Examples:
             >>> limiter = RateLimiter()
@@ -364,24 +395,29 @@ class RateLimiter:
             >>> limiter.held_for() > 50
             True
         """
-        if seconds <= 0:
+        if not seconds > 0:         # catches nan, which compares False
             return
+        seconds = min(seconds, MAX_HOLD)
         with self._hold_lock:
-            self.not_before = max(self.not_before, time.time() + seconds)
+            ends = time.monotonic() + seconds
+            if self._hold_ends is None or ends > self._hold_ends:
+                self._hold_ends = ends
+                self.not_before = time.time() + seconds
 
     def held_for(self) -> float:
         """
         Return how many seconds remain before the host may be asked again.
 
         Returns:
-            Seconds until [`not_before`][provesid.http.RateLimiter]; 0.0 when
-            there is no hold or it has passed.
+            Seconds until the hold ends; 0.0 when there is none or it has
+            passed.
 
         Examples:
             >>> RateLimiter().held_for()
             0.0
         """
-        return max(0.0, self.not_before - time.time())
+        ends = self._hold_ends      # read once: release() may clear it
+        return 0.0 if ends is None else max(0.0, ends - time.monotonic())
 
     def release(self) -> None:
         """
@@ -398,13 +434,14 @@ class RateLimiter:
             0.0
         """
         with self._hold_lock:
+            self._hold_ends = None
             self.not_before = 0.0
 
 
 _host_limiters: Dict[str, RateLimiter] = {}
 """Every host a limiter has been asked for, so that clients aimed at the same
 service find the same clock. Keyed by lower-cased ``host:port``. Entries are
-never removed --- there are a handful of them and each is two floats.
+never removed --- there are a handful of them and each is a few floats.
 """
 _host_limiters_lock = threading.Lock()
 
@@ -415,10 +452,10 @@ def host_limiter(url_or_host: str) -> RateLimiter:
     host, creating it once.
 
     Args:
-        url_or_host: A full URL, whose host is used, or a bare host. Accepting
-            either is deliberate: a client already holds its service's base
-            URL, so it can pass that and needs no second piece of
-            configuration to get its pacing shared correctly.
+        url_or_host: A full URL, whose host is used, or a bare host, with or
+            without a port. Accepting either is deliberate: a client already
+            holds its service's base URL, so it can pass that and needs no
+            second piece of configuration to get its pacing shared correctly.
 
     Returns:
         The limiter for that host. Two calls naming the same host return the
@@ -431,9 +468,14 @@ def host_limiter(url_or_host: str) -> RateLimiter:
         True
         >>> a is host_limiter("https://www.ebi.ac.uk/chebi")
         False
+        >>> host_limiter("localhost:8080").host
+        'localhost:8080'
     """
-    parsed = urlsplit(url_or_host)
-    host = (parsed.netloc or parsed.path or url_or_host).strip().lower()
+    address = url_or_host.strip()
+    if "://" not in address:
+        # Without this, urlsplit reads "host:443" as the scheme "host".
+        address = f"//{address}"
+    host = (urlsplit(address).netloc or url_or_host).strip().lower()
     with _host_limiters_lock:
         limiter = _host_limiters.get(host)
         if limiter is None:
@@ -501,10 +543,10 @@ class HTTPClient:
             rejected key --- and, unless ``retry_exhausted_cls`` says
             otherwise, for an exhausted retry budget.
         not_found_cls: Raised for [`Outcome.ABSENT`][provesid.http.Outcome].
-        timeout_cls: Raised when every attempt timed out or could not connect.
-            Defaults to ``error_cls``.
-        rate_limit_cls: Raised when every attempt was throttled. Defaults to
-            ``error_cls``.
+        timeout_cls: Raised when the retry budget ran out and the last attempt
+            timed out or could not connect. Defaults to ``error_cls``.
+        rate_limit_cls: Raised when the retry budget ran out and the last
+            attempt was throttled. Defaults to ``error_cls``.
         retry_exhausted_cls: Raised when a transient condition that was neither
             a throttle nor a timeout outlived the retry budget --- a service
             that stayed busy. Defaults to ``error_cls``. PubChem passes its
@@ -751,12 +793,13 @@ class HTTPClient:
         Raises:
             not_found_cls: The service reported the record as absent.
             error_cls: A permanent error.
-            timeout_cls: Every attempt timed out or failed to connect.
-            rate_limit_cls: Every attempt was throttled, or the host is held
-                by an earlier ``Retry-After`` for longer than this client
-                waits.
-            retry_exhausted_cls: A transient condition outlived the retry
-                budget, either in attempts, in ``max_elapsed`` seconds, or
+            timeout_cls: The retry budget ran out, and the last attempt timed
+                out or failed to connect.
+            rate_limit_cls: The retry budget ran out, and the last attempt was
+                throttled; or the host is held by an earlier ``Retry-After``
+                for longer than this client waits.
+            retry_exhausted_cls: Any other transient condition outlived the
+                retry budget, either in attempts, in ``max_elapsed`` seconds, or
                 because the service asked for a wait longer than
                 ``max_backoff``. Defaults to ``error_cls``.
 
@@ -772,8 +815,6 @@ class HTTPClient:
         """
         last_error: Optional[str] = None
         last_status: Optional[int] = None
-        timed_out = False
-        throttled = False
         waited = self._await_hold(url)
         out_of_time = False
         told_to_wait = False
@@ -781,6 +822,10 @@ class HTTPClient:
         for attempt in range(self.max_retries + 1):
             self.rate_limit()
             response: Optional[requests.Response] = None
+            # The error raised in the end describes the last attempt, so
+            # nothing may be left over from the one before.
+            timed_out = throttled = False
+            last_status = None
 
             try:
                 self.logger.debug(f"{method.upper()} {url}")

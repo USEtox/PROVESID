@@ -36,8 +36,12 @@ Key design points (mirrors the PROVESID conventions):
   virtual environments on the machine, exactly like the other large PROVESID
   datasets.
 * **InChIKey-keyed, resumable cache.** Each structure is classified once and
-  cached on disk (keyed by InChIKey + chebifier version + configuration), so a
-  re-run over the same chemicals hits the cache and never reloads the model.
+  the prediction kept on disk
+  ([`ResultStore`][provesid.cache.ResultStore]), under the InChIKey and
+  everything else the prediction depends on: the ensemble's configuration, the
+  installed versions of its packages and the element-to-class mapping files. A
+  re-run over the same chemicals never loads the model. Failed predictions are
+  not kept.
 * **Self-healing checkpoint compatibility.** chebifier's graph checkpoints
   require chebai-graph's property index vocabularies in a specific (older) state.
   ``chebifier[models]==1.2.2`` pins a matching ``chebai-graph``, and
@@ -49,17 +53,20 @@ from __future__ import annotations
 
 import contextlib
 import csv
-import importlib
+import hashlib
+import importlib.metadata
 import importlib.util
+import json
 import logging
 import os
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 import pandas as pd
 
-from .cache import get_service_cache
+from .cache import ResultStore
 from .search import normalize_structure
-from .utils import user_dataset_path
+from .utils import user_cache_path, user_dataset_path
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +170,14 @@ makes the default ensemble fail at predict time with a bare
 """
 
 
+def _installed_version(package: str) -> Optional[str]:
+    """The installed version of a package, or None. Imports nothing."""
+    try:
+        return importlib.metadata.version(package)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+
+
 def missing_ensemble_modules() -> List[str]:
     """Modules required by the default chebifier ensemble that are not installed.
 
@@ -224,7 +239,7 @@ def _configure_chebifier_storage(data_dir: Optional[str] = None) -> str:
     Returns:
         The base directory used for chebifier storage.
     """
-    base = data_dir or user_dataset_path("chebifier")
+    base = data_dir or user_dataset_path("chebifier", ensure_exists=False)
     os.environ.setdefault("HF_HOME", os.path.join(base, "huggingface"))
     os.environ.setdefault("HF_HUB_CACHE", os.path.join(base, "huggingface", "hub"))
     os.environ.setdefault("TORCH_HOME", os.path.join(base, "torch"))
@@ -290,6 +305,13 @@ def ensure_v244_indices() -> Dict[str, str]:
     return results
 
 
+ELEMENT_MAPPING_FORMAT = "2"
+"""Written next to the element mapping files. Files without it, or with another
+value, come from a version of PROVESID that could choose the wrong class, and
+are built again.
+"""
+
+
 def ensure_element_class_mappings(
     data_dir: Optional[str] = None, chebi_version: int = 244
 ) -> Dict[str, str]:
@@ -304,8 +326,9 @@ def ensure_element_class_mappings(
     be constructed at all without these files, and the whole ensemble fails with
     ``TypeError: argument of type 'NoneType' is not iterable``.
 
-    This writes both files into the PROVESID chebifier data directory using
-    upstream's own derivation rules, skipping unnamed nodes.
+    This writes both files into the PROVESID chebifier data directory, matching
+    the classes by their exact names. Files that an earlier version of PROVESID
+    wrote are replaced, because their classes could be wrong.
     [`ChebifierClassifier.ensemble`][provesid.taxonomy.ChebifierClassifier.ensemble]
     then builds the ensemble with that directory as the working directory, so
     the files are found without writing anything into the caller's working
@@ -319,7 +342,7 @@ def ensure_element_class_mappings(
 
     Returns:
         Mapping of classifier name to a status string: ``"written"``, ``"ok"``
-        (already present), or ``"unavailable"`` (chebifier not installed, so the
+        (already present and up to date), or ``"unavailable"`` (chebifier not installed, so the
         ChEBI graph could not be loaded).
 
     Examples:
@@ -327,14 +350,18 @@ def ensure_element_class_mappings(
         >>> ensure_element_class_mappings()  # doctest: +SKIP
         {'XMolecularEntityClassifier': 'ok', 'OrganoXCompoundClassifier': 'ok'}
     """
-    base = data_dir or user_dataset_path("chebifier")
+    base = data_dir or user_dataset_path("chebifier", ensure_exists=False)
     target_dir = os.path.join(base, "data", f"chebi_v{chebi_version}")
 
     paths = {
         name: os.path.join(target_dir, f"{name}_element_class_mapping.csv")
         for name in ("XMolecularEntityClassifier", "OrganoXCompoundClassifier")
     }
-    results = {name: "ok" for name, path in paths.items() if os.path.exists(path)}
+    format_file = Path(target_dir, "element_class_mapping.format")
+    up_to_date = (format_file.exists()
+                  and format_file.read_text().strip() == ELEMENT_MAPPING_FORMAT)
+    results = {name: "ok" for name, path in paths.items()
+               if up_to_date and os.path.exists(path)}
     missing = [name for name in paths if name not in results]
     if not missing:
         return results
@@ -359,24 +386,31 @@ def ensure_element_class_mappings(
             name, len(mapping), paths[name],
         )
         results[name] = "written"
+    format_file.write_text(ELEMENT_MAPPING_FORMAT + "\n")
     return results
 
 
 def _build_element_class_mapping(chebi_graph, classifier_name: str) -> Dict[int, str]:
-    """Derive one element-number to ChEBI-id mapping from the ChEBI graph.
+    """Find the ChEBI class of each element's compounds, by its exact name.
 
-    Mirrors the derivation in ``chemlog_extra.alg_classification``, including its
-    deliberate omissions (hydrogen for molecular entities, phosphorus for organo-X
-    compounds — both handled by chemlog's own modules), but skips nodes whose
-    ``name`` is missing or ``None`` instead of raising on them.
+    The classes are ``"<element> molecular entity"`` and ``"organo<element>
+    compound"``. Carbon's is ``"organic molecular entity"``.
+
+    ``chemlog_extra.alg_classification`` also accepts names that only contain
+    these words, and keeps the last one it meets. For iodine that could be
+    ``"organoiodine heterocyclic compound"``, depending on the order of the
+    graph. Its omissions are kept: hydrogen among the molecular entities and
+    phosphorus among the organo compounds, which chemlog handles elsewhere.
 
     Args:
-        chebi_graph: The ChEBI ontology graph loaded by chebifier.
+        chebi_graph: The ChEBI ontology graph loaded by chebifier. Nodes
+            without a name are skipped.
         classifier_name: ``"XMolecularEntityClassifier"`` or
             ``"OrganoXCompoundClassifier"``.
 
     Returns:
-        Mapping of atomic number to ChEBI id (as a string).
+        Mapping of atomic number to ChEBI id (as a string), for the elements
+        that have such a class.
 
     Raises:
         ValueError: If ``classifier_name`` is not one of the two supported names.
@@ -384,28 +418,16 @@ def _build_element_class_mapping(chebi_graph, classifier_name: str) -> Dict[int,
     from rdkit import Chem
 
     table = Chem.GetPeriodicTable()
+    elements = {number: table.GetElementName(number).lower() for number in range(1, 119)}
 
     if classifier_name == "XMolecularEntityClassifier":
-        # Skips hydrogen: ChemLog's atom formalisation has no explicit hydrogens.
-        elements = {table.GetElementName(i).lower(): i for i in range(2, 119)}
-
-        def element_of(name: str) -> Optional[str]:
-            if " molecular entity" not in name:
-                return None
-            element = name.split(" ")[0]
-            return "carbon" if element == "organic" else element
-
+        del elements[1]    # ChemLog's atom formalisation has no explicit hydrogens
+        class_names = {f"{name} molecular entity": n for n, name in elements.items()}
+        del class_names["carbon molecular entity"]
+        class_names["organic molecular entity"] = 6
     elif classifier_name == "OrganoXCompoundClassifier":
-        # Skips phosphorus: organophosphorus uses a broader definition upstream.
-        elements = {
-            table.GetElementName(i).lower(): i for i in range(1, 119) if i != 15
-        }
-
-        def element_of(name: str) -> Optional[str]:
-            if not name.startswith("organo") or " compound" not in name:
-                return None
-            return name[len("organo"):].split(" ")[0]
-
+        del elements[15]   # organophosphorus has a broader definition upstream
+        class_names = {f"organo{name} compound": n for n, name in elements.items()}
     else:
         raise ValueError(
             "classifier_name must be 'XMolecularEntityClassifier' or "
@@ -414,12 +436,9 @@ def _build_element_class_mapping(chebi_graph, classifier_name: str) -> Dict[int,
 
     mapping: Dict[int, str] = {}
     for chebi_id, properties in chebi_graph.nodes.items():
-        name = properties.get("name")
-        if not name:
-            continue
-        element = element_of(name)
-        if element in elements:
-            mapping[elements[element]] = str(chebi_id)
+        number = class_names.get(properties.get("name"))
+        if number is not None:
+            mapping[number] = str(chebi_id)
     return mapping
 
 
@@ -458,6 +477,7 @@ def chebi_class_names(data_dir: Optional[str] = None) -> Dict[str, str]:
     resolved = _configure_chebifier_storage(data_dir)
     from chebifier.utils import load_chebi_graph
 
+    os.makedirs(resolved, exist_ok=True)
     with contextlib.chdir(resolved):
         graph = load_chebi_graph()
     return {
@@ -498,12 +518,13 @@ class ChebifierClassifier:
     Args:
         data_dir: Base directory for chebifier model storage. Defaults to
             ``user_dataset_path("chebifier")`` (honors ``PROVESID_DATA_DIR``).
-        use_cache: When ``True`` (default), classified structures are cached on
-            disk by InChIKey and reused on subsequent calls.
-        resolve_names: When ``True``, resolve predicted ChEBI IDs to names via the
-            online [`provesid.ChEBI`][provesid.chebi.ChEBI] client (cached).
-            Defaults to ``False`` to keep classification fast and
-            dependency-light.
+        use_cache: When ``True`` (default), predictions are kept on disk by
+            InChIKey and reused on subsequent calls. See ``cache`` below.
+        resolve_names: When ``True``, fill ``chebi_names`` from the ontology
+            snapshot chebifier ships
+            ([`chebi_class_names`][provesid.taxonomy.chebi_class_names]),
+            without the network. The snapshot is read once per instance.
+            Defaults to ``False``.
         model_configs: Optional custom chebifier ensemble configuration (path or
             dict) passed straight to ``BaseEnsemble``. When ``None``, chebifier's
             default ensemble is used.
@@ -520,9 +541,18 @@ class ChebifierClassifier:
             [`classify`][provesid.taxonomy.ChebifierClassifier.classify]).
             Applied on top of ``model_configs``.
 
+    Attributes:
+        cache: The [`ResultStore`][provesid.cache.ResultStore] predictions are
+            kept in, the ``chebifier`` folder of
+            [`user_cache_path`][provesid.utils.user_cache_path].
+            ``clf.cache.info()`` reports its size and ``clf.cache.clear()``
+            empties it. An entry is found again only by a classifier with the
+            same models, package versions and element mapping files, so none
+            has to be cleared after an upgrade; clearing only frees the space.
+
     Raises:
         ChebifierMissingError: If ``chebifier`` is not installed (raised when the
-            ensemble is first constructed).
+            ensemble is first constructed, or the class names first read).
 
     Examples:
         >>> from provesid.taxonomy import ChebifierClassifier
@@ -537,8 +567,6 @@ class ChebifierClassifier:
         which takes the better part of a minute; later calls for the same
         structures come from the cache.
     """
-
-    _CACHE_FUNC_NAME = "provesid.taxonomy.ChebifierClassifier"
 
     def __init__(
         self,
@@ -557,26 +585,25 @@ class ChebifierClassifier:
         self.patch_indices = patch_indices
         self.with_scores = with_scores
         self.exclude_models = list(exclude_models or ())
+        self.cache = ResultStore(user_cache_path("chebifier", ensure_exists=False))
         self._ensemble = None
-        self._chebi = None
-        self._cache = get_service_cache("chebifier")
+        self._class_names: Optional[Dict[str, str]] = None
 
     # -- lazy resources ----------------------------------------------------
     @property
     def chebifier_version(self) -> str:
         """
-        Installed chebifier version (falls back to the pinned version).
+        Installed chebifier version; the pinned version when it is not installed.
 
-        Part of every cache key, so upgrading chebifier re-classifies.
+        Read from the package's metadata, since chebifier has no
+        ``__version__``. Part of every cache key, so upgrading chebifier
+        re-classifies.
 
         Examples:
             >>> ChebifierClassifier().chebifier_version            # doctest: +SKIP
             '1.2.2'
         """
-        try:
-            return importlib.import_module("chebifier").__version__
-        except Exception:
-            return CHEBIFIER_PINNED_VERSION
+        return _installed_version("chebifier") or CHEBIFIER_PINNED_VERSION
 
     @property
     def ensemble(self):
@@ -646,29 +673,51 @@ class ChebifierClassifier:
             raise ChebifierError("exclude_models removed every model from the ensemble")
         return config
 
-    def _get_chebi(self):
-        """Lazily construct an online ChEBI client for name resolution."""
-        if self._chebi is None:
-            from .chebi import ChEBI
-
-            self._chebi = ChEBI()
-        return self._chebi
-
     # -- caching helpers ---------------------------------------------------
-    def _cache_key(self, inchikey: str) -> str:
-        """Build the cache key for a structure (InChIKey + version + config).
+    def _configuration_signature(self) -> str:
+        """Everything a prediction depends on besides the structure, hashed.
 
-        ``with_scores`` and ``exclude_models`` change what a prediction contains,
-        so they are part of the key: a cached score-less entry must never be
-        served to a caller that asked for scores, or a reduced-ensemble entry to
-        a caller using the full ensemble.
+        Two classifiers share stored predictions only when they agree on all
+        of it:
+
+        - ``model_configs``, by content: the dict, or the bytes of the file;
+        - ``exclude_models``, in any order;
+        - ``with_scores``, so a score-less entry is never served to a caller
+          that asked for scores;
+        - the installed versions of the ensemble's packages;
+        - the element-to-class mapping files, whose errors once put wrong
+          classes in the cache that outlived the corrected files.
+
+        Files a configuration points to in turn, such as a local checkpoint,
+        are known by their path only.
+
+        Returns:
+            A SHA-256 in hexadecimal.
         """
-        config_sig = "default" if self.model_configs is None else "custom"
-        if self.exclude_models:
-            config_sig += "-x" + ",".join(sorted(self.exclude_models))
-        if self.with_scores:
-            config_sig += "+scores"
-        return f"{inchikey}::{self.chebifier_version}::{config_sig}"
+        if isinstance(self.model_configs, (str, os.PathLike)):
+            configs = hashlib.sha256(Path(self.model_configs).read_bytes()).hexdigest()
+        else:
+            configs = self.model_configs
+        mapping_files = sorted(
+            Path(self.data_dir, "data").glob("chebi_v*/*_element_class_mapping.csv")
+        )
+        signature = {
+            "model_configs": configs,
+            "exclude_models": sorted(set(self.exclude_models)),
+            "with_scores": bool(self.with_scores),
+            "packages": {name: _installed_version(name) for name in _DEFAULT_ENSEMBLE_MODULES},
+            "element_mappings": {
+                f"{path.parent.name}/{path.name}": hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in mapping_files
+            },
+        }
+        text = json.dumps(signature, sort_keys=True, default=repr)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    @staticmethod
+    def _cache_key(inchikey: str, signature: str) -> str:
+        """The key of one structure's prediction under one configuration."""
+        return f"{inchikey}::{signature}"
 
     @staticmethod
     def _normalize_prediction(prediction: Any) -> Dict[str, Optional[float]]:
@@ -756,12 +805,15 @@ class ChebifierClassifier:
     ) -> pd.DataFrame:
         """Classify one or more structures into ChEBI ontology classes.
 
+        A structure that occurs several times is classified once: the same
+        InChIKey with the cache on, the same SMILES with it off.
+
         Args:
             smiles: A SMILES string or a sequence of SMILES strings.
             inchikeys: Optional pre-computed InChIKeys aligned with ``smiles``.
                 When omitted, InChIKeys are derived from the SMILES with RDKit.
-                The InChIKey is the cache key, so supplying canonical values makes
-                caching consistent across equivalent SMILES.
+                Predictions are kept by InChIKey, so supplying canonical values
+                makes caching consistent across equivalent SMILES.
 
         Returns:
             A `pandas.DataFrame` with one row per input structure and the
@@ -771,8 +823,11 @@ class ChebifierClassifier:
             (``kingdom``/``superclass``/``class``/``subclass``) are ``None``;
             ``chebi_ids`` holds the ``|``-joined predicted ChEBI ids,
             ``chebi_names`` the ``|``-joined names when ``resolve_names`` is
-            set, ``source`` is ``"chebifier"``, and ``confidence`` the
-            ``|``-joined per-label scores when available.
+            set (``CHEBI:<id>`` for a class the snapshot does not name),
+            ``source`` is ``"chebifier"``, and ``confidence`` the ``|``-joined
+            per-label scores when available. ``chebi_ids`` is None both for a
+            structure in no class and for one that no model could read; the
+            second is logged at WARNING and tried again on the next call.
 
         Raises:
             ChebifierMissingError: If ``chebifier`` is not installed.
@@ -805,22 +860,29 @@ class ChebifierClassifier:
                 key = normalize_structure(smi).get("inchikey")
             resolved_keys.append(key)
 
-        # Look up cache; collect the structures that still need the model.
-        predictions: List[Optional[Dict[str, Optional[float]]]] = [None] * len(smiles_list)
-        to_run_idx: List[int] = []
+        # Rows that share an identity share a prediction. With the cache off
+        # that is the exact SMILES, so that every spelling is really run.
+        rows_of: Dict[str, List[int]] = {}
         for idx, key in enumerate(resolved_keys):
+            identity = key if self.use_cache and key else smiles_list[idx]
+            rows_of.setdefault(identity, []).append(idx)
+
+        predictions: List[Optional[Dict[str, Optional[float]]]] = [None] * len(smiles_list)
+        signature = self._configuration_signature() if self.use_cache else ""
+        to_run: List[List[int]] = []
+        for indices in rows_of.values():
+            key = resolved_keys[indices[0]]
             if self.use_cache and key:
-                found, value = self._cache.get(
-                    self._CACHE_FUNC_NAME, (self._cache_key(key),), {}
-                )
+                found, value = self.cache.get(self._cache_key(key, signature))
                 if found:
-                    predictions[idx] = value
+                    for idx in indices:
+                        predictions[idx] = value
                     continue
-            to_run_idx.append(idx)
+            to_run.append(indices)
 
         # Run the ensemble on the cache misses (single batched call).
-        if to_run_idx:
-            batch = [smiles_list[i] for i in to_run_idx]
+        if to_run:
+            batch = [smiles_list[indices[0]] for indices in to_run]
             if self.with_scores:
                 raw = self.predict_with_scores(batch)
             else:
@@ -830,14 +892,26 @@ class ChebifierClassifier:
                 # written into whatever directory the caller happened to run in.
                 with contextlib.chdir(self.data_dir):
                     raw = self.ensemble.predict_smiles_list(batch)
-            for pos, idx in enumerate(to_run_idx):
-                norm = self._normalize_prediction(raw[pos])
-                predictions[idx] = norm
-                key = resolved_keys[idx]
+            if self.use_cache:
+                # Again, because building the ensemble writes missing mapping files.
+                signature = self._configuration_signature()
+            failed = []
+            for indices, prediction in zip(to_run, raw):
+                if prediction is None:
+                    # No model could read it. Not stored: a later run may do better.
+                    failed.append(smiles_list[indices[0]])
+                    continue
+                norm = self._normalize_prediction(prediction)
+                for idx in indices:
+                    predictions[idx] = norm
+                key = resolved_keys[indices[0]]
                 if self.use_cache and key:
-                    self._cache.set(
-                        self._CACHE_FUNC_NAME, (self._cache_key(key),), {}, norm
-                    )
+                    self.cache.set(self._cache_key(key, signature), norm)
+            if failed:
+                logger.warning(
+                    "No model could classify %d of %d structures: %s",
+                    len(failed), len(batch), ", ".join(failed[:5]) + (", ..." if failed[5:] else ""),
+                )
 
         rows = [
             self._build_row(smiles_list[i], resolved_keys[i], predictions[i] or {})
@@ -874,27 +948,15 @@ class ChebifierClassifier:
         }
 
     def _resolve_names(self, chebi_ids: Sequence[str]) -> List[str]:
-        """Resolve ChEBI ids to names via the ChEBI client (best-effort)."""
-        names: List[str] = []
-        for cid in chebi_ids:
-            names.append(self._resolve_single_name(cid))
-        return names
+        """Names of ChEBI ids from the local ontology snapshot, read once.
 
-    def _resolve_single_name(self, chebi_id: str) -> str:
-        """Resolve one ChEBI id to a name, caching and degrading gracefully."""
-        cid = chebi_id if str(chebi_id).upper().startswith("CHEBI:") else f"CHEBI:{chebi_id}"
-        found, value = self._cache.get("provesid.taxonomy.chebi_name", (cid,), {})
-        if found:
-            return value
-        name = cid
-        try:
-            entity = self._get_chebi().get_compound(cid)
-            if isinstance(entity, dict):
-                name = entity.get("chebiAsciiName") or entity.get("name") or cid
-        except Exception as exc:  # network / lookup failures must not break classify
-            logger.debug("ChEBI name lookup failed for %s: %s", cid, exc)
-        self._cache.set("provesid.taxonomy.chebi_name", (cid,), {}, name)
-        return name
+        An id the snapshot does not name comes back as ``CHEBI:<id>``.
+        """
+        if not chebi_ids:
+            return []
+        if self._class_names is None:
+            self._class_names = chebi_class_names(self.data_dir)
+        return [self._class_names.get(cid) or f"CHEBI:{cid}" for cid in chebi_ids]
 
     @staticmethod
     def to_labels(df: pd.DataFrame, level: str = "chebi_ids") -> Dict[str, Optional[str]]:
@@ -943,8 +1005,9 @@ def classify_chebifier(
         smiles: A SMILES string or sequence of SMILES strings.
         inchikeys: Optional pre-computed InChIKeys aligned with ``smiles``.
         data_dir: Base directory for chebifier model storage.
-        use_cache: Whether to use the on-disk InChIKey cache.
-        resolve_names: Whether to resolve ChEBI ids to names.
+        use_cache: Whether to keep predictions on disk and reuse them.
+        resolve_names: Whether to fill in the ChEBI names, from the local
+            ontology snapshot.
 
     Returns:
         A tidy taxonomy `pandas.DataFrame` (see

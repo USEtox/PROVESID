@@ -325,6 +325,7 @@ class CheMBL(SQLiteClient):
         db_path: Optional[str] = None,
         redownload: bool = False,
         source: str = "sqlite",
+        progress: bool = True,
     ):
         """
         Initialize ChEMBL database interface.
@@ -356,6 +357,8 @@ class CheMBL(SQLiteClient):
             ([`build_from_mysql_dump`][provesid.chembl.CheMBL.build_from_mysql_dump]),
             needing ~4.5 GiB free.  With ``'full'`` the whole release is kept.
              Only consulted when a download actually happens.
+        progress : bool, optional
+            Show progress bars while downloading and extracting (default: True)
 
         Raises
         ------
@@ -369,18 +372,16 @@ class CheMBL(SQLiteClient):
         self.logger = logging.getLogger(__name__)
         self.db_url = db_url
         self.source = self._validate_source(source)
+        self.progress = progress
 
         if db_path is not None:
             self.db_path = os.path.abspath(os.path.expanduser(db_path))
             self.path = os.path.dirname(self.db_path)
         else:
-            self.path = data_dir or user_dataset_path()
+            self.path = data_dir or user_dataset_path(ensure_exists=False)
             self.db_path = (
                 os.path.join(self.path, db_name) if db_name is not None else None
             )
-
-        # Ensure data directory exists
-        os.makedirs(self.path, exist_ok=True)
 
         # With no explicit filename, any release already on disk is good enough —
         # re-downloading tens of GB just because the release number moved is not.
@@ -941,7 +942,7 @@ class CheMBL(SQLiteClient):
                 raise FileNotFoundError(f"No ChEMBL database at {source_path}")
             return source_path
 
-        directory = data_dir or user_dataset_path()
+        directory = data_dir or user_dataset_path(ensure_exists=False)
         candidates = [
             path
             for path in glob.glob(os.path.join(directory, "chembl_*.db"))
@@ -1335,6 +1336,7 @@ class CheMBL(SQLiteClient):
         keep_inchi: bool = True,
         remove_source: bool = False,
         force: bool = False,
+        progress: bool = True,
     ) -> str:
         """
         Build the PROVESID extract straight from ChEMBL's MySQL dump.
@@ -1380,6 +1382,8 @@ class CheMBL(SQLiteClient):
             extract, rather than the archive plus two copies of it.
         force : bool, optional
             Overwrite an existing extract (default: False).
+        progress : bool, optional
+            Show a progress bar while reading the archive (default: True).
 
         Returns
         -------
@@ -1453,7 +1457,7 @@ class CheMBL(SQLiteClient):
             try:
                 conn.execute("PRAGMA journal_mode = OFF")
                 conn.execute("PRAGMA synchronous = OFF")
-                row_counts = cls._load_mysql_dump(conn, dump_path, tables)
+                row_counts = cls._load_mysql_dump(conn, dump_path, tables, progress)
                 cls._write_provenance(conn, dump_path, tables, row_counts,
                                       keep_inchi, source_format="mysql")
                 conn.commit()
@@ -1481,6 +1485,7 @@ class CheMBL(SQLiteClient):
         conn: sqlite3.Connection,
         dump_path: str,
         tables: Dict[str, Dict[str, Any]],
+        progress: bool = True,
     ) -> Dict[str, int]:
         """
         Stream the wanted tables out of a dump archive into ``conn``.
@@ -1499,6 +1504,8 @@ class CheMBL(SQLiteClient):
             ``chembl_NN_mysql.tar.gz``.
         tables : dict
             Table specification from `_compact_table_spec`.
+        progress : bool, optional
+            Show a progress bar (default: True).
 
         Returns
         -------
@@ -1521,7 +1528,7 @@ class CheMBL(SQLiteClient):
         try:
             with open(dump_path, "rb") as raw, tqdm(
                 total=os.path.getsize(dump_path), unit="B", unit_scale=True,
-                desc="Reading ChEMBL MySQL dump",
+                desc="Reading ChEMBL MySQL dump", disable=not progress,
             ) as bar, tarfile.open(fileobj=_CountingReader(raw, bar.update),
                                    mode="r|gz") as tar:
                 for member in tar:
@@ -1808,6 +1815,7 @@ class CheMBL(SQLiteClient):
             self.logger.info(f"Database already exists at {self.db_path}")
             return
 
+        os.makedirs(self.path, exist_ok=True)
         if self.source == "mysql":
             self._install_from_mysql_dump(url)
             self.logger.info("ChEMBL database download and setup complete")
@@ -1828,6 +1836,7 @@ class CheMBL(SQLiteClient):
             download_file(
                 url,
                 archive_path,
+                progress=self.progress,
                 description=f"ChEMBL archive ({os.path.basename(url)})",
                 log=self.logger,
             )
@@ -1908,6 +1917,7 @@ class CheMBL(SQLiteClient):
             download_file(
                 url,
                 archive_path,
+                progress=self.progress,
                 description=f"ChEMBL MySQL dump ({archive_name})",
                 log=self.logger,
             )
@@ -1916,7 +1926,8 @@ class CheMBL(SQLiteClient):
 
         try:
             self.build_from_mysql_dump(
-                archive_path, extract_path, remove_source=True, force=True
+                archive_path, extract_path, remove_source=True, force=True,
+                progress=self.progress,
             )
         except Exception as e:
             if os.path.exists(archive_path):
@@ -2003,7 +2014,7 @@ class CheMBL(SQLiteClient):
             self.logger.info(f"Extracting {db_member.name}...")
 
             with tqdm(total=db_member.size, unit='B', unit_scale=True,
-                      desc="Extracting database") as pbar:
+                      desc="Extracting database", disable=not self.progress) as pbar:
                 tar.extract(db_member, path=self.path)
                 pbar.update(db_member.size)
 

@@ -67,11 +67,12 @@ Examples:
 import glob
 import hashlib
 import importlib
+import json
 import logging
 import os
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 from urllib.parse import urlsplit
 
@@ -97,11 +98,13 @@ finds it, and so that the final move is a rename within one filesystem.
 """
 
 SOURCE_SUFFIX = PART_SUFFIX + ".source"
-"""Suffix of the marker recording which URL a partial file came from.  Without
+"""Suffix of the marker recording which file a partial one is the beginning of:
+its URL, and the size, ``ETag`` and ``Last-Modified`` the server gave.  Without
 it, a ``.part`` left over from a different release --- or a different
 dataset that happens to share a destination --- would be resumed, splicing
 two files together.  A checksum would catch that, but only the PubChem FTP
-mirror publishes one; the Zenodo downloads have no such backstop.
+mirror publishes one.  ZeroPM needs the rest of the record: its URL follows a
+branch, so another file can appear under the same name.
 """
 
 
@@ -229,9 +232,13 @@ def download_file(
     completed and every check below has passed, so an interrupted or damaged
     download can never replace a good file.
 
-    A partial file is resumed only when it came from the same ``url``. The URL
-    is recorded in a ``.part.source`` marker beside it, and a partial left by
-    some other download is discarded instead of being spliced onto this one.
+    A partial file is resumed only when it is the beginning of the file now at
+    ``url``. The URL is recorded in a ``.part.source`` marker beside it,
+    together with the size, ``ETag`` and ``Last-Modified`` the server gave. A
+    partial left by some other download, or by a file that has changed on the
+    server since, is discarded instead of being spliced onto this one. A server
+    that sends none of the three cannot be checked, and is trusted. A partial
+    that is already complete is not downloaded again.
 
     Four checks, in order, each of which leaves ``dest`` untouched if it fails:
 
@@ -262,10 +269,8 @@ def download_file(
             rejected file is deleted rather than kept for resumption: it is
             already complete, so resuming it would fail the same check again.
         resume: Whether to continue an existing ``.part`` file. False discards
-            it and starts over. A partial file is resumed only when it came
-            from this same ``url``, which is recorded in a marker beside it;
-            one left by a different download is discarded rather than spliced
-            onto the new one.
+            it and starts over, as happens anyway when the partial file belongs
+            to another ``url`` or to an earlier version of this one.
         max_retries: Retries *after* the first attempt, so the file is fetched
             at most ``max_retries + 1`` times. Each retry resumes from what is
             already on disk, so a flaky connection makes progress rather than
@@ -318,29 +323,27 @@ def download_file(
     marker = dest + SOURCE_SUFFIX
     if not resume:
         _discard_partial(part, marker)
-    elif os.path.exists(part) and _recorded_source(marker) != url:
-        log.info("Discarding a partial %s left by a different download", label)
-        _discard_partial(part, marker)
+    elif os.path.exists(part):
+        recorded = _RemoteFile.read(marker)
+        if recorded is None or recorded.url != url:
+            log.info("Discarding a partial %s left by a different download", label)
+            _discard_partial(part, marker)
 
     log.info("Downloading %s from %s", label, url)
-
-    with open(marker, "w") as handle:
-        handle.write(url)
 
     for attempt in range(max_retries + 1):
         already = os.path.getsize(part) if os.path.exists(part) else 0
         if already and attempt == 0:
             log.info("Resuming %s from %.1f MB already on disk", label, already / 1e6)
         try:
-            _stream_into(url, part, already, label=label, timeout=timeout,
+            _stream_into(url, part, marker, already, label=label, timeout=timeout,
                          chunk_size=chunk_size, progress=progress,
                          session=session, log=log)
             break
         except _Retryable as exc:
-            if exc.restart and os.path.exists(part):
-                # The server cannot serve the range we asked for, so what is on
-                # disk is not a prefix of the file it is offering.
-                os.remove(part)
+            if exc.restart:
+                # What is on disk is not a prefix of the file on offer.
+                _discard_partial(part, marker)
             if attempt == max_retries:
                 raise DownloadError(
                     f"Download of {url} failed after {max_retries + 1} attempts: "
@@ -385,13 +388,76 @@ def download_file(
     return dest
 
 
-def _recorded_source(marker: str) -> Optional[str]:
-    """The URL a partial file came from, or None if it was not recorded."""
-    try:
-        with open(marker) as handle:
-            return handle.read().strip()
-    except OSError:
-        return None
+@dataclass(frozen=True)
+class _RemoteFile:
+    """
+    What a server said about the file it is sending.
+
+    Written beside a partial download, and compared with the next response
+    before anything is appended to it.
+    """
+
+    url: str
+    size: Optional[int] = None
+    etag: Optional[str] = None
+    last_modified: Optional[str] = None
+
+    @classmethod
+    def of(cls, url: str, response: requests.Response) -> "_RemoteFile":
+        """
+        Read the description from a response's headers.
+
+        The size is that of the whole file. In an answer to a ``Range`` request
+        ``Content-Length`` counts only the part that is sent, so it is taken
+        from ``Content-Range`` there: ``bytes 100-199/5000``, or
+        ``bytes */5000`` with a 416.
+        """
+        if response.status_code == 200:
+            size = response.headers.get("Content-Length") or ""
+        else:
+            size = (response.headers.get("Content-Range") or "").rpartition("/")[2]
+        return cls(
+            url=url,
+            size=int(size) if size.isdigit() else None,
+            etag=response.headers.get("ETag"),
+            last_modified=response.headers.get("Last-Modified"),
+        )
+
+    @classmethod
+    def read(cls, marker: str) -> Optional["_RemoteFile"]:
+        """
+        The description in a marker file.
+
+        None when there is none, or when it was written by a version that
+        recorded only the URL: such a partial cannot be checked.
+        """
+        try:
+            with open(marker, encoding="utf-8") as handle:
+                return cls(**json.load(handle))
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def write(self, marker: str) -> None:
+        """Store the description in a marker file."""
+        with open(marker, "w", encoding="utf-8") as handle:
+            json.dump(asdict(self), handle)
+
+    def differs_from(self, other: "_RemoteFile") -> bool:
+        """
+        Whether anything both descriptions state shows two different files.
+
+        ``Last-Modified`` counts only when an ``ETag`` is missing. GitHub, which
+        serves ZeroPM, puts the time of the request in it (seen 2026-12-31), so
+        comparing it there would restart every interrupted download.
+        """
+        def disagree(ours: Any, theirs: Any) -> bool:
+            return ours is not None and theirs is not None and ours != theirs
+
+        if self.url != other.url or disagree(self.size, other.size):
+            return True
+        if self.etag is not None and other.etag is not None:
+            return self.etag != other.etag
+        return disagree(self.last_modified, other.last_modified)
 
 
 def _discard_partial(part: str, marker: str) -> None:
@@ -418,19 +484,27 @@ class _Retryable(Exception):
         self.restart = restart
 
 
-def _stream_into(url: str, part: str, already: int, *, label: str, timeout: float,
-                 chunk_size: int, progress: bool, session: Optional[requests.Session],
-                 log: logging.Logger) -> None:
+def _stream_into(url: str, part: str, marker: str, already: int, *, label: str,
+                 timeout: float, chunk_size: int, progress: bool,
+                 session: Optional[requests.Session], log: logging.Logger) -> None:
     """
     Append one attempt's worth of ``url`` to ``part``, starting at ``already``.
 
+    When the transfer starts at zero, ``marker`` is written to say which file
+    ``part`` is the beginning of. When it continues, the server's file is
+    compared with that record first.
+
     Raises:
-        _Retryable: On a connection failure, a timeout, a retryable status, or
-            a transfer that ended short of the size the server declared.
+        _Retryable: On a connection failure, a timeout, a retryable status, a
+            transfer that ended short of the size the server declared, or a
+            partial file that is not the beginning of the server's file.
         DownloadError: On a status that another attempt would not change.
     """
     getter = session.get if session is not None else requests.get
-    headers = {"Range": f"bytes={already}-"} if already else {}
+    # A compressed transfer would make the byte counts below meaningless.
+    headers = {"Accept-Encoding": "identity"}
+    if already:
+        headers["Range"] = f"bytes={already}-"
 
     try:
         response = getter(url, stream=True, timeout=timeout, headers=headers)
@@ -441,13 +515,24 @@ def _stream_into(url: str, part: str, already: int, *, label: str, timeout: floa
 
     with response:
         status = response.status_code
-        if status == 416:
-            # Requested Range Not Satisfiable: the .part file is at least as
-            # long as the resource, so it belongs to a different file or a
-            # previous release.
-            raise _Retryable("the partial file does not match the server's copy "
-                             "(HTTP 416); starting over", status_code=416,
-                             restart=True)
+        offered = _RemoteFile.of(url, response)
+        if already and status in (206, 416):
+            recorded = _RemoteFile.read(marker)
+            if recorded is None or recorded.differs_from(offered):
+                raise _Retryable("the file on the server has changed since the "
+                                 "partial download; starting over",
+                                 status_code=status, restart=True)
+            if status == 416:
+                # Nothing to send from there on. Either the partial file is
+                # complete, and the last run stopped before moving it into
+                # place, or it is not from this file. Few servers repeat the
+                # size here, so the recorded one has to do.
+                if already == (offered.size or recorded.size):
+                    log.info("%s had already been downloaded in full", label)
+                    return
+                raise _Retryable("the partial file does not match the server's "
+                                 "copy (HTTP 416); starting over",
+                                 status_code=416, restart=True)
         if status in RETRYABLE_STATUS:
             raise _Retryable(f"HTTP {status}", status_code=status,
                              retry_after=retry_after_seconds(response))
@@ -467,12 +552,17 @@ def _stream_into(url: str, part: str, already: int, *, label: str, timeout: floa
         remaining = int(declared) if declared is not None and declared.isdigit() else None
         total = already + remaining if remaining is not None else None
 
-        mode = "ab" if already else "wb"
+        if not already:
+            # Emptied before the marker is replaced: old bytes must never sit
+            # beside the description of a new file.
+            open(part, "wb").close()
+            offered.write(marker)
+
         bar = tqdm(total=total, initial=already, unit="B", unit_scale=True,
                    desc=f"Downloading {label}", disable=not progress)
         written = already
         try:
-            with open(part, mode) as handle:
+            with open(part, "ab") as handle:
                 for chunk in response.iter_content(chunk_size=chunk_size):
                     if not chunk:
                         continue
@@ -793,7 +883,8 @@ def _resolve_names(names: Optional[Union[str, Iterable[str]]]) -> List[str]:
 
 def data_directory(data_dir: Optional[str] = None) -> str:
     """
-    The directory the datasets live in.
+    The directory the datasets live in. It is not created, so a read-only
+    system can still be asked what is installed.
 
     Args:
         data_dir: An explicit directory, which is returned as given (expanded
@@ -811,7 +902,7 @@ def data_directory(data_dir: Optional[str] = None) -> str:
     """
     if data_dir is not None:
         return os.path.abspath(os.path.expanduser(str(data_dir)))
-    return user_dataset_path()
+    return user_dataset_path(ensure_exists=False)
 
 
 def dataset_files(name: str, data_dir: Optional[str] = None,
@@ -926,6 +1017,13 @@ def fetch_command(names: Union[str, Iterable[str]]) -> str:
     return f"provesid.datasets.fetch({resolved!r})"
 
 
+def _zeropm_version(filename: str) -> Tuple[int, ...]:
+    """The version in a ZeroPM filename, as numbers so that 10 sorts after 4;
+    empty, which sorts first, when there is none."""
+    match = re.search(r"v(\d+)-(\d+)-(\d+)", filename)
+    return tuple(int(part) for part in match.groups()) if match else ()
+
+
 def _release_of(name: str, path: str) -> str:
     """
     The release a file on disk belongs to, read from its name.
@@ -954,8 +1052,7 @@ def _release_of(name: str, path: str) -> str:
         return (f"{match.group(1)} (extract)" if "_provesid" in basename
                 else match.group(1))
     if name == "zeropm":
-        match = re.search(r"v(\d+)-(\d+)-(\d+)", basename)
-        return ".".join(match.groups()) if match else ""
+        return ".".join(map(str, _zeropm_version(basename)))
     return ""
 
 
@@ -993,7 +1090,7 @@ def _preferred_file(name: str, paths: List[str]) -> str:
                     1 if "_provesid" in os.path.basename(path) else 0)
         return max(paths, key=key)
     if name == "zeropm":
-        return max(paths, key=lambda path: _release_of(name, path))
+        return max(paths, key=lambda path: _zeropm_version(os.path.basename(path)))
     return paths[0]
 
 
@@ -1198,7 +1295,8 @@ def fetch(names: Union[str, Iterable[str]], data_dir: Optional[str] = None,
         data_dir: Directory to install into; None for the per-user default.
         force: Re-download datasets that are already installed. For ChEMBL this
             fetches the current release, which may be a newer one.
-        progress: Show the per-file progress bar.
+        progress: Show progress bars while downloading, extracting and
+            indexing.
 
     Returns:
         Mapping of dataset name to the path of its main file.
@@ -1246,6 +1344,7 @@ def fetch(names: Union[str, Iterable[str]], data_dir: Optional[str] = None,
                     DATASETS[name].source)
         client = _client_class(name)(
             auto_download=True, data_dir=directory, redownload=force,
+            progress=progress,
         )
         try:
             found = _preferred_file(name, dataset_files(name, directory,

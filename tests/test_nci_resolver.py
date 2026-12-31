@@ -53,6 +53,7 @@ class TestNCIChemicalIdentifierResolver:
         assert custom_resolver.timeout == 60
         assert custom_resolver.pause_time == 0.5
     
+    @pytest.mark.api
     def test_resolve_basic(self, resolver):
         """Test basic resolution functionality"""
         # Test converting aspirin name to SMILES
@@ -66,6 +67,7 @@ class TestNCIChemicalIdentifierResolver:
         assert isinstance(mw, str)
         assert float(mw) > 0
     
+    @pytest.mark.api
     def test_resolve_multiple(self, resolver):
         """Test resolving multiple representations at once"""
         representations = ['smiles', 'stdinchi', 'mw', 'formula']
@@ -78,6 +80,7 @@ class TestNCIChemicalIdentifierResolver:
             assert rep in results
             # Some results might be None if not available
     
+    @pytest.mark.api
     def test_get_molecular_data(self, resolver):
         """Test comprehensive molecular data retrieval"""
         mol_data = resolver.get_molecular_data('ethanol')
@@ -93,6 +96,7 @@ class TestNCIChemicalIdentifierResolver:
         assert mol_data['formula'] == 'C2H6O'
         assert float(mol_data['mw']) > 40  # Ethanol MW is ~46
     
+    @pytest.mark.api
     def test_batch_resolve(self, resolver):
         """Test batch resolution of multiple compounds"""
         compounds = ['aspirin', 'caffeine', 'ethanol']
@@ -129,12 +133,14 @@ class TestNCIChemicalIdentifierResolver:
         for rep in expected_reps:
             assert rep in representations
     
+    @pytest.mark.api
     def test_error_handling(self, resolver):
         """Test error handling for invalid inputs"""
         # Test with clearly invalid identifier - should raise some kind of resolver error
         with pytest.raises((NCIResolverNotFoundError, NCIResolverError)):
             resolver.resolve('this_is_definitely_not_a_chemical_12345', 'smiles')
     
+    @pytest.mark.api
     def test_cas_number_resolution(self, resolver):
         """Test resolution using CAS numbers"""
         # Test ethanol CAS number
@@ -145,6 +151,7 @@ class TestNCIChemicalIdentifierResolver:
         # Should be ethanol SMILES
         assert 'CCO' in smiles or 'OCC' in smiles
     
+    @pytest.mark.api
     def test_inchi_conversion(self, resolver):
         """Test InChI conversions"""
         try:
@@ -173,6 +180,7 @@ class TestNCIChemicalIdentifierResolver:
         assert '%23' in resolver._build_url('C#C', 'smiles')
 
 
+@pytest.mark.api
 class TestConvenienceFunctions:
     """Test suite for convenience functions"""
     
@@ -282,6 +290,7 @@ class TestConvenienceFunctions:
 class TestSpecialCases:
     """Test suite for special cases and edge conditions"""
     
+    @pytest.mark.api
     def test_common_drug_names(self):
         """Test resolution of common drug names"""
         drugs = ['aspirin', 'caffeine', 'ibuprofen', 'acetaminophen']
@@ -297,6 +306,7 @@ class TestSpecialCases:
                 # Some drugs might not be found, which is acceptable
                 pass
     
+    @pytest.mark.api
     def test_common_solvents(self):
         """Test resolution of common solvents"""
         solvents = ['water', 'ethanol', 'methanol', 'acetone']
@@ -307,6 +317,7 @@ class TestSpecialCases:
             assert isinstance(formula, str)
             assert len(formula) > 0
     
+    @pytest.mark.api
     def test_cas_number_formats(self):
         """Test different CAS number formats"""
         resolver = NCIChemicalIdentifierResolver()
@@ -327,6 +338,7 @@ class TestSpecialCases:
                 # Some CAS numbers might not be found
                 pass
     
+    @pytest.mark.api
     def test_unicode_and_special_characters(self):
         """Test handling of unicode and special characters"""
         resolver = NCIChemicalIdentifierResolver()
@@ -343,6 +355,7 @@ class TestSpecialCases:
                 # These might not be found or might cause errors
                 pass
     
+    @pytest.mark.api
     def test_batch_processing_with_invalid_compounds(self):
         """Test batch processing with mix of valid and invalid compounds"""
         resolver = NCIChemicalIdentifierResolver()
@@ -366,13 +379,13 @@ class TestSpecialCases:
         resolver = NCIChemicalIdentifierResolver()
         
         import time
-        start_time = time.time()
+        start_time = time.monotonic()
         
         # Make multiple calls
         for _ in range(3):
             resolver._rate_limit()
         
-        elapsed = time.time() - start_time
+        elapsed = time.monotonic() - start_time
         
         # Should take at least 2 * pause_time due to rate limiting
         expected_min_time = 2 * resolver.pause_time
@@ -382,6 +395,7 @@ class TestSpecialCases:
 class TestErrorHandling:
     """Test suite for error handling"""
     
+    @pytest.mark.api
     def test_network_timeout_simulation(self):
         """Test behavior with very short timeout"""
         # Create resolver with very short timeout
@@ -501,47 +515,37 @@ class TestMolecularDataIsParsed:
 
     @pytest.fixture
     def resolver(self, monkeypatch):
-        resolver = NCIChemicalIdentifierResolver(pause_time=0, use_cache=False)
+        resolver = NCIChemicalIdentifierResolver(pause_time=0)
         monkeypatch.setattr(
             resolver, "_make_request",
             lambda url: self.ANSWERS.get(url.rsplit("/", 1)[1], "x"),
         )
         return resolver
 
-    @pytest.fixture
-    def ethanol(self):
-        """
-        Unique per run. use_cache=False still writes, so asking for "ethanol"
-        would store these made-up answers where a live test reads them.
-        """
-        import uuid
-        return f"ethanol-{uuid.uuid4().hex}"
-
     @pytest.mark.unit
-    def test_cas_is_a_list_in_cactus_order(self, resolver, ethanol):
-        data = resolver.get_molecular_data(ethanol)
+    def test_cas_is_a_list_in_cactus_order(self, resolver):
+        data = resolver.get_molecular_data("ethanol")
 
         assert data["cas"] == self.ANSWERS["cas"].split("\n")
         assert data["available_data"]["cas"] == data["cas"]
 
     @pytest.mark.unit
-    def test_stdinchikey_is_bare(self, resolver, ethanol):
-        data = resolver.get_molecular_data(ethanol)
+    def test_stdinchikey_is_bare(self, resolver):
+        data = resolver.get_molecular_data("ethanol")
 
         assert data["stdinchikey"] == "LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
 
     @pytest.mark.unit
-    def test_resolve_stays_raw(self, resolver, ethanol):
+    def test_resolve_stays_raw(self, resolver):
         """Dev-principle 3: the raw call keeps CACTUS's format."""
-        assert resolver.resolve(ethanol, "stdinchikey", use_cache=False).startswith("InChIKey=")
+        assert resolver.resolve("ethanol", "stdinchikey").startswith("InChIKey=")
 
 
-class TestFailedRequestsAreNotCached:
+class TestFailedRequestsAreAskedAgain:
     """
-    get_molecular_data, resolve_multiple, batch_resolve and the other helpers
-    turn a failed request into None and were cached themselves, so one timeout
-    became that representation's answer for good. Only resolve is cached now,
-    and it raises on a failure.
+    get_molecular_data, resolve_multiple and batch_resolve turn a failed
+    request into None. The next call has to ask again, or one timeout becomes
+    that representation's answer for good.
     """
 
     @pytest.fixture
@@ -561,32 +565,21 @@ class TestFailedRequestsAreNotCached:
         monkeypatch.setattr(resolver, "_make_request", make_request)
         return resolver
 
-    @pytest.fixture
-    def identifier(self):
-        """Unique per run, so no earlier run's cache entry answers."""
-        import uuid
-        return f"not-a-real-chemical-{uuid.uuid4().hex}"
+    @pytest.mark.unit
+    def test_get_molecular_data(self, outage):
+        assert outage.get_molecular_data("ethanol")["formula"] is None
+        assert outage.get_molecular_data("ethanol")["formula"] == "C2H6O"
 
     @pytest.mark.unit
-    def test_get_molecular_data(self, outage, identifier):
-        assert outage.get_molecular_data(identifier)["formula"] is None
-        assert outage.get_molecular_data(identifier)["formula"] == "C2H6O"
+    def test_resolve_multiple(self, outage):
+        assert outage.resolve_multiple("ethanol", ["formula"]) == {"formula": None}
+        assert outage.resolve_multiple("ethanol", ["formula"]) == {"formula": "C2H6O"}
 
     @pytest.mark.unit
-    def test_resolve_multiple(self, outage, identifier):
-        assert outage.resolve_multiple(identifier, ["formula"]) == {"formula": None}
-        assert outage.resolve_multiple(identifier, ["formula"]) == {"formula": "C2H6O"}
+    def test_batch_resolve(self, outage):
+        assert outage.batch_resolve(["ethanol"], "formula") == {"ethanol": None}
+        assert outage.batch_resolve(["ethanol"], "formula") == {"ethanol": "C2H6O"}
 
-    @pytest.mark.unit
-    def test_batch_resolve(self, outage, identifier):
-        assert outage.batch_resolve([identifier], "formula") == {identifier: None}
-        assert outage.batch_resolve([identifier], "formula") == {identifier: "C2H6O"}
-
-    @pytest.mark.unit
-    def test_a_found_answer_is_still_cached(self, outage, identifier, monkeypatch):
-        outage.resolve(identifier, "smiles")
-        monkeypatch.setattr(outage, "_make_request", lambda url: pytest.fail("not cached"))
-        assert outage.resolve(identifier, "smiles") == "C2H6O"
 
 if __name__ == "__main__":
     # Run tests if executed directly

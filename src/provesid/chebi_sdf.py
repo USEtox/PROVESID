@@ -62,6 +62,58 @@ def _restore_molfile_header(molfile: str) -> str:
     return "\n" * (3 - counts_line) + molfile
 
 
+POLYMER_SGROUP_TYPES = frozenset(["SRU", "COP", "MON", "MOD", "CRO", "GRA", "MER", "ANY"])
+"""The molfile Sgroup types (``M  STY`` lines) that mark a polymer.
+
+``SRU`` is a structural repeating unit, by far the commonest in ChEBI; the
+others are copolymers, monomers, and modified, crosslinked, grafted, mer and
+any-polymer groups.  ``MUL``, a group repeated a *fixed* number of times, is
+not one: ChEBI uses it for ordinary salts and lipids.
+"""
+
+
+def _sgroup_types(line: str) -> List[str]:
+    """The Sgroup types on an ``M  STY`` line, ``[]`` for any other line."""
+    return line.split()[4::2] if line.startswith('M  STY') else []
+
+
+def _charged_atoms(line: str) -> int:
+    """How many atoms an ``M  CHG`` line gives a charge, 0 for any other line."""
+    if not line.startswith('M  CHG'):
+        return 0
+    return sum(1 for charge in line.split()[4::2] if charge not in ('0', '+0', '-0'))
+
+
+def is_polymer_molfile(molfile: Optional[str]) -> bool:
+    """Whether a molfile describes a polymer rather than one molecule.
+
+    ChEBI draws a polymer as its repeating unit in brackets and gives it the
+    InChIKey of the unit with its end groups: poly(vinyl alcohol) has
+    ethanol's.  The brackets are the reliable sign, since names are not
+    (dimethicone, agarose).
+
+    Args:
+        molfile: A V2000 molfile, or None.  ChEBI's release holds no V3000
+            ones, and those are reported as not a polymer.
+
+    Returns:
+        True when an ``M  STY`` line names one of the
+        [`POLYMER_SGROUP_TYPES`][provesid.chebi_sdf.POLYMER_SGROUP_TYPES].
+
+    Examples:
+        >>> is_polymer_molfile("M  STY  1   1 SRU\\nM  END\\n")
+        True
+        >>> is_polymer_molfile("M  STY  1   1 MUL\\nM  END\\n")
+        False
+        >>> is_polymer_molfile(None)
+        False
+    """
+    return any(
+        not POLYMER_SGROUP_TYPES.isdisjoint(_sgroup_types(line))
+        for line in (molfile or "").splitlines()
+    )
+
+
 class ChebiSDF:
     """
     Parser for ChEBI SDF (Structure-Data File) for offline access to ChEBI data.
@@ -98,6 +150,7 @@ class ChebiSDF:
         sdf_url: Optional[str] = None,
         data_dir: Optional[str] = None,
         redownload: bool = False,
+        progress: bool = True,
     ):
         """
         Initialize ChebiSDF parser.
@@ -112,15 +165,18 @@ class ChebiSDF:
                 ``sdf_path`` is not provided.
             redownload (bool): If True, force re-download when
                 ``auto_download`` is enabled.
+            progress (bool): Show progress bars while downloading, extracting
+                and indexing (default: True).
         """
 
         if sdf_path is None:
-            base_dir = data_dir or user_dataset_path()
+            base_dir = data_dir or user_dataset_path(ensure_exists=False)
             sdf_path = os.path.join(base_dir, 'chebi.sdf')
 
         self.sdf_path = os.path.abspath(os.path.expanduser(sdf_path))
         self.index_path = self.sdf_path + '.index.pkl'
         self.sdf_url = sdf_url or self.DEFAULT_SDF_URL
+        self.progress = progress
         self.logger = logging.getLogger(__name__)
 
         needs_download = redownload or not os.path.exists(self.sdf_path)
@@ -205,6 +261,7 @@ class ChebiSDF:
             download_file(
                 download_url,
                 gz_path,
+                progress=self.progress,
                 description="ChEBI SDF",
                 log=self.logger,
             )
@@ -217,7 +274,8 @@ class ChebiSDF:
             with gzip.open(gz_path, 'rb') as f_in:
                 with open(temp_path, 'wb') as f_out:
                     with tqdm(total=os.path.getsize(gz_path), unit='B',
-                              unit_scale=True, desc="Extracting ChEBI SDF") as pbar:
+                              unit_scale=True, desc="Extracting ChEBI SDF",
+                              disable=not self.progress) as pbar:
                         while True:
                             chunk = f_in.read(CHUNK_SIZE)
                             if not chunk:
@@ -264,13 +322,19 @@ class ChebiSDF:
         index = {
             'id_to_offset': {},           # ChEBI ID -> file offset
             'name_to_ids': {},            # lowercase name -> list of ChEBI IDs
-            'inchikey_to_id': {},         # InChIKey -> ChEBI ID
-            'inchi_to_id': {},            # InChI -> ChEBI ID
+            'inchikey_to_ids': {},        # InChIKey -> list of ChEBI IDs, best first
+            'inchi_to_ids': {},           # InChI -> list of ChEBI IDs, best first
             'formula_to_ids': {},         # formula -> list of ChEBI IDs
             'cas_to_ids': {},             # CAS number -> list of ChEBI IDs
             'synonym_to_ids': {},         # lowercase synonym -> list of ChEBI IDs
+            'polymer_ids': set(),         # ChEBI IDs of polymers
+            'charged_atoms': {},          # ChEBI ID -> charged atoms, when any
             '_meta': self._index_meta(),  # provenance/validity of this index
         }
+
+        # What entries sharing a structure are ranked on besides the above.
+        stars: Dict[str, int] = {}
+        with_cas = set()
 
         # Parse SDF file and build index
         with open(self.sdf_path, 'rb') as f:
@@ -278,10 +342,13 @@ class ChebiSDF:
             current_mol_offset = 0
             in_mol = False
             current_data = {}
+            is_polymer = False
+            charged_atoms = 0
 
             # Use tqdm for progress bar
             file_size = os.path.getsize(self.sdf_path)
-            pbar = tqdm(total=file_size, unit='B', unit_scale=True, desc="Indexing ChEBI SDF")
+            pbar = tqdm(total=file_size, unit='B', unit_scale=True,
+                        desc="Indexing ChEBI SDF", disable=not self.progress)
 
             for raw_line in f:
                 line = raw_line.decode('utf-8', errors='ignore')
@@ -291,6 +358,12 @@ class ChebiSDF:
                     in_mol = True
                     current_mol_offset = file_offset
                     current_data = {}
+                    is_polymer = False
+                    charged_atoms = 0
+
+                if line.startswith('M  '):
+                    is_polymer |= not POLYMER_SGROUP_TYPES.isdisjoint(_sgroup_types(line))
+                    charged_atoms += _charged_atoms(line)
 
                 # Check for property tags
                 if line.startswith('> <'):
@@ -309,6 +382,12 @@ class ChebiSDF:
                     if 'ChEBI ID' in current_data:
                         chebi_id = current_data['ChEBI ID']
                         index['id_to_offset'][chebi_id] = current_mol_offset
+                        if is_polymer:
+                            index['polymer_ids'].add(chebi_id)
+                        if charged_atoms:
+                            index['charged_atoms'][chebi_id] = charged_atoms
+                        star = current_data.get('STAR', '')
+                        stars[chebi_id] = int(star) if star.isdigit() else 0
 
                         # Index by name
                         if 'ChEBI NAME' in current_data:
@@ -319,11 +398,13 @@ class ChebiSDF:
 
                         # Index by InChIKey
                         if 'INCHIKEY' in current_data:
-                            index['inchikey_to_id'][current_data['INCHIKEY']] = chebi_id
+                            index['inchikey_to_ids'].setdefault(
+                                current_data['INCHIKEY'], []).append(chebi_id)
 
                         # Index by InChI
                         if 'INCHI' in current_data:
-                            index['inchi_to_id'][current_data['INCHI']] = chebi_id
+                            index['inchi_to_ids'].setdefault(
+                                current_data['INCHI'], []).append(chebi_id)
 
                         # Index by formula
                         if 'FORMULA' in current_data:
@@ -338,6 +419,7 @@ class ChebiSDF:
                             for cas in cas_numbers:
                                 cas = cas.strip()
                                 if cas:
+                                    with_cas.add(chebi_id)
                                     if cas not in index['cas_to_ids']:
                                         index['cas_to_ids'][cas] = []
                                     index['cas_to_ids'][cas].append(chebi_id)
@@ -357,12 +439,22 @@ class ChebiSDF:
 
             pbar.close()
 
+        # Several entries can share a structure; the best one is asked for first.
+        for ids_by_structure in (index['inchikey_to_ids'], index['inchi_to_ids']):
+            for ids in ids_by_structure.values():
+                ids.sort(key=lambda chebi_id: (
+                    chebi_id in index['polymer_ids'],
+                    index['charged_atoms'].get(chebi_id, 0),
+                    -stars[chebi_id],
+                    chebi_id not in with_cas,
+                ))
+
         self.logger.info(f"Index built: {len(index['id_to_offset'])} compounds indexed")
         return index
 
     # Bumped whenever the offset convention or index layout changes, so a stale
     # cached index is rebuilt rather than silently mis-read.
-    INDEX_FORMAT_VERSION = 2
+    INDEX_FORMAT_VERSION = 3
 
     def _index_meta(self) -> Dict[str, Any]:
         """Describe the SDF this index belongs to.
@@ -570,44 +662,153 @@ class ChebiSDF:
 
         return results
 
-    def search_by_inchikey(self, inchikey: str) -> Optional[Dict[str, str]]:
+    def is_polymer(self, chebi_id: str) -> bool:
         """
-        Search compound by InChIKey.
+        Whether a ChEBI entry is a polymer.
+
+        Args:
+            chebi_id (str): ChEBI ID (e.g., "CHEBI:17246" or "17246")
+
+        Returns:
+            (bool): True when the entry's molfile marks a repeating unit (see
+            [`is_polymer_molfile`][provesid.chebi_sdf.is_polymer_molfile]).
+            False for every other entry, and for an ID not in the file.
+
+        Examples:
+            >>> sdf = ChebiSDF()
+            >>> sdf.is_polymer("CHEBI:16236")    # ethanol
+            False
+            >>> [sdf.is_polymer(i) for i in sdf.get_ids_by_inchikey("LFQSCWFLJHTTHZ-UHFFFAOYSA-N")]
+            [False, True]
+        """
+        if not chebi_id.startswith('CHEBI:'):
+            chebi_id = f'CHEBI:{chebi_id}'
+        return chebi_id in self.index['polymer_ids']
+
+    def _rank_for_charge(self, chebi_ids: List[str], charged_atoms: int) -> List[str]:
+        """Re-rank entries sharing a structure for a query with charges.
+
+        The index ranks them for a query without: polymers last, then by
+        fewest charged atoms.  Here the entry closest to the query's number of
+        charged atoms comes first instead, so that a zwitterion finds the
+        zwitterion.  The rest of the index order is kept.
+
+        Args:
+            chebi_ids (list): ChEBI IDs, in index order.
+            charged_atoms (int): Charged atoms in the query structure.
+
+        Returns:
+            (list): The same IDs, best first, as a new list.
+        """
+        return sorted(chebi_ids, key=lambda chebi_id: (
+            chebi_id in self.index['polymer_ids'],
+            abs(self.index['charged_atoms'].get(chebi_id, 0) - charged_atoms),
+        ))
+
+    def get_ids_by_inchikey(self, inchikey: str, charged_atoms: int = 0) -> List[str]:
+        """
+        Every ChEBI entry with an InChIKey, best first.
+
+        About 1,150 InChIKeys belong to more than one entry. ChEBI gives a
+        polymer the key of its repeating unit, and the standard InChI does not
+        tell a zwitterion from the neutral molecule, nor most tautomers from
+        each other. The entries are ordered by:
+
+        1. molecules before polymers;
+        2. the number of charged atoms, closest to ``charged_atoms`` first;
+        3. the star rating, highest first;
+        4. entries with a CAS number before those without;
+        5. their order in the file.
 
         Args:
             inchikey (str): InChIKey to search for
+            charged_atoms (int): How many charged atoms the query structure
+                has. The default, 0, puts the neutral entry before its
+                zwitterion.
+
+        Returns:
+            (list): ChEBI IDs, empty when the key is not in ChEBI. Pass them
+            to [`get_compounds_by_ids`][provesid.chebi_sdf.ChebiSDF.get_compounds_by_ids]
+            for the data.
+
+        Examples:
+            >>> sdf = ChebiSDF()
+            >>> ids = sdf.get_ids_by_inchikey("LFQSCWFLJHTTHZ-UHFFFAOYSA-N")
+            >>> [c["ChEBI NAME"] for c in sdf.get_compounds_by_ids(ids)]
+            ['ethanol', 'poly(vinyl alcohol) macromolecule']
+        """
+        return self._rank_for_charge(self.index['inchikey_to_ids'].get(inchikey, []), charged_atoms)
+
+    def get_ids_by_inchi(self, inchi: str, charged_atoms: int = 0) -> List[str]:
+        """
+        Every ChEBI entry with an InChI, best first.
+
+        Args:
+            inchi (str): InChI string to search for, matched exactly
+            charged_atoms (int): How many charged atoms the query structure has
+
+        Returns:
+            (list): ChEBI IDs, ordered as
+            [`get_ids_by_inchikey`][provesid.chebi_sdf.ChebiSDF.get_ids_by_inchikey]
+            orders them; empty when the InChI is not in ChEBI
+
+        Examples:
+            >>> ChebiSDF().get_ids_by_inchi("InChI=1S/C2H6O/c1-2-3/h3H,2H2,1H3")[0]
+            'CHEBI:16236'
+        """
+        return self._rank_for_charge(self.index['inchi_to_ids'].get(inchi, []), charged_atoms)
+
+    def search_by_inchikey(self, inchikey: str, charged_atoms: int = 0) -> Optional[Dict[str, str]]:
+        """
+        Search compound by InChIKey.
+
+        When several entries have the key, the best one is returned: ethanol,
+        not poly(vinyl alcohol). See
+        [`get_ids_by_inchikey`][provesid.chebi_sdf.ChebiSDF.get_ids_by_inchikey]
+        for the order and for all of them. The entry can still be a polymer,
+        when ChEBI has no other with the key; check with
+        [`is_polymer`][provesid.chebi_sdf.ChebiSDF.is_polymer].
+
+        Args:
+            inchikey (str): InChIKey to search for
+            charged_atoms (int): How many charged atoms the query structure
+                has. The default, 0, prefers a neutral entry to its zwitterion.
 
         Returns:
             (dict): Compound data, or None if not found
 
         Examples:
-            >>> ChebiSDF().search_by_inchikey("BSYNRYMUTXBXSQ-UHFFFAOYSA-N")["ChEBI NAME"]
+            >>> sdf = ChebiSDF()
+            >>> sdf.search_by_inchikey("BSYNRYMUTXBXSQ-UHFFFAOYSA-N")["ChEBI NAME"]
             'acetylsalicylic acid'
+            >>> sdf.search_by_inchikey("QNAYBMKLOCPYGJ-REOHCLBHSA-N")["ChEBI NAME"]
+            'L-alanine'
+            >>> sdf.search_by_inchikey("QNAYBMKLOCPYGJ-REOHCLBHSA-N", charged_atoms=2)["ChEBI NAME"]
+            'L-alanine zwitterion'
         """
-        chebi_id = self.index['inchikey_to_id'].get(inchikey)
-        if chebi_id:
-            return self.get_compound_by_id(chebi_id)
-        return None
+        chebi_ids = self.get_ids_by_inchikey(inchikey, charged_atoms)
+        return self.get_compound_by_id(chebi_ids[0]) if chebi_ids else None
 
-    def search_by_inchi(self, inchi: str) -> Optional[Dict[str, str]]:
+    def search_by_inchi(self, inchi: str, charged_atoms: int = 0) -> Optional[Dict[str, str]]:
         """
         Search compound by InChI.
 
         Args:
             inchi (str): InChI string to search for
+            charged_atoms (int): How many charged atoms the query structure
+                has. The default, 0, prefers a neutral entry to its zwitterion.
 
         Returns:
             (dict): Compound data, or None if not found. The match is on the
-            exact string.
+            exact string. When several entries have the InChI, the best one,
+            as for [`search_by_inchikey`][provesid.chebi_sdf.ChebiSDF.search_by_inchikey].
 
         Examples:
             >>> ChebiSDF().search_by_inchi("InChI=1S/H2O/h1H2")["ChEBI ID"]
             'CHEBI:15377'
         """
-        chebi_id = self.index['inchi_to_id'].get(inchi)
-        if chebi_id:
-            return self.get_compound_by_id(chebi_id)
-        return None
+        chebi_ids = self.get_ids_by_inchi(inchi, charged_atoms)
+        return self.get_compound_by_id(chebi_ids[0]) if chebi_ids else None
 
     def search_by_cas(self, cas: str) -> List[Dict[str, str]]:
         """
@@ -769,8 +970,8 @@ class ChebiSDF:
         """
         return {
             'total_compounds': len(self.index['id_to_offset']),
-            'compounds_with_inchikey': len(self.index['inchikey_to_id']),
-            'compounds_with_inchi': len(self.index['inchi_to_id']),
+            'compounds_with_inchikey': len(self.index['inchikey_to_ids']),
+            'compounds_with_inchi': len(self.index['inchi_to_ids']),
             'compounds_with_cas': len(self.index['cas_to_ids']),
             'unique_formulas': len(self.index['formula_to_ids']),
             'indexed_names': len(self.index['name_to_ids']),

@@ -104,6 +104,31 @@ A property the compound has no value for is **absent** from the result rather
 than `None`, as PubChem itself reports it: `'XLogP' not in result` means
 PubChem computes no logP for that compound.
 
+## One CAS number, several compounds
+
+A CAS number can stand for more than one PubChem compound: 13,284 of the
+1,354,985 do. `get_by_cas` returns the first and `get_all_by_cas` all of them:
+
+```python
+[row["cid"] for row in db.get_all_by_cas("501-36-0")]
+# [445154, 1548910]     trans- and cis-resveratrol
+```
+
+ZeroPM got its structures by asking several services, which disagree for a
+quarter of its CAS numbers and names. The substance most services gave comes
+first. `get_top_matches` returns every substance that shares the top rank, and
+in the tables `n_at_rank` and `n_top_matches` count them, so a value above 1
+marks a row to check:
+
+```python
+from provesid import ZeroPM
+
+with ZeroPM() as zpm:
+    table = zpm.batch_get_pm_probabilities(cas_list=cas_numbers)
+    zpm.get_top_matches(cas="501-36-0")             # dicts: inchi_id, inchi, inchikey, n_services
+table[table["n_top_matches"] > 1]
+```
+
 ## Descriptors on demand
 
 The local database stores no computed descriptors: XLogP, TPSA and the atom

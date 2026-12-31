@@ -1,5 +1,7 @@
-# Cache
+# Stored predictions
 
-The on-disk cache of online answers. See [Caching](../guide/caching.md).
+The small on-disk store that keeps chebifier's predictions between runs. See
+[Chebifier](../guide/chebifier.md#stored-predictions). The online clients store
+nothing.
 
 ::: provesid.cache

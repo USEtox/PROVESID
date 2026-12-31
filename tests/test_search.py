@@ -19,7 +19,6 @@ from provesid.search import (
     Search,
     _any_candidate,
     normalize_structure,
-    strip_salts,
 )
 
 
@@ -43,7 +42,7 @@ class _ChebiStub:
     def search_by_synonym(self, name, exact=True):
         return self._rows
 
-    def search_by_inchikey(self, inchikey):
+    def search_by_inchikey(self, inchikey, charged_atoms=0):
         return self._row
 
     def search_by_inchi(self, inchi):
@@ -294,43 +293,6 @@ class TestNormalizeStructure:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# strip_salts
-# ─────────────────────────────────────────────────────────────────────────────
-
-class TestStripSalts:
-    def test_nacl_salt_removed(self):
-        result = strip_salts("[Na+].[Cl-].CC(=O)O")
-        # Parent should be acetic acid
-        assert result is not None
-        norm = normalize_structure(result)
-        # Acetic acid canonical SMILES
-        assert norm["inchikey"] is not None
-
-    def test_largest_fragment_selected(self):
-        # Two fragments: ethanol (larger) and water (smaller)
-        result = strip_salts("CCO.O")
-        assert result is not None
-        norm = normalize_structure(result)
-        assert norm["mol_weight"] is not None
-        # Should keep ethanol (~46 Da), not water (~18 Da)
-        assert norm["mol_weight"] > 30
-
-    def test_single_fragment_unchanged(self):
-        smiles = "CC(=O)Oc1ccccc1C(=O)O"
-        result = strip_salts(smiles)
-        assert result is not None
-
-    def test_none_input_returns_none(self):
-        result = strip_salts(None)
-        assert result is None
-
-    def test_extra_smarts_applied(self):
-        # Extra SMARTS "[Na]" should strip sodium
-        result = strip_salts("[Na]CC(=O)O", extra_smarts=["[Na]"])
-        assert result is not None
-
-
-# ─────────────────────────────────────────────────────────────────────────────
 # Search initialisation
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -446,10 +408,6 @@ class TestSearchInit:
     def test_fuzzy_default_false(self):
         s = Search(show_progress=False)
         assert s.fuzzy is False
-
-    def test_similarity_threshold_default_zero(self):
-        s = Search(show_progress=False)
-        assert s.similarity_threshold == 0.0
 
     def test_inchikey_skeleton_default_false(self):
         s = Search(show_progress=False)
@@ -955,10 +913,10 @@ class TestResolveFormula:
 # ─────────────────────────────────────────────────────────────────────────────
 
 class TestConfidenceScoring:
-    def _search_with_method(self, method, consensus=1.0, fuzzy_score=None, tanimoto=None):
+    def _search_with_method(self, method, consensus=1.0, fuzzy_score=None):
         s = Search(show_progress=False)
         return s._compute_confidence(
-            method, consensus, fuzzy_score=fuzzy_score, tanimoto=tanimoto
+            method, consensus, fuzzy_score=fuzzy_score
         )
 
     def test_exact_inchikey_high_confidence(self):
@@ -1020,10 +978,6 @@ class TestConfidenceScoring:
             assert self._search_with_method(
                 "fuzzy_name", consensus=1.0, fuzzy_score=score
             ) < exact
-
-    def test_tanimoto_scaled(self):
-        c = self._search_with_method("tanimoto", consensus=1.0, tanimoto=1.0)
-        assert c == pytest.approx(0.85)
 
     def test_consensus_modulation(self):
         """Same match method with different consensus yields different confidence."""

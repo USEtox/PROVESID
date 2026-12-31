@@ -542,6 +542,7 @@ class TestChEBIErrorHandling:
 
         assert result is None
 
+    @pytest.mark.api
     def test_invalid_chebi_id_formats(self):
         """Test handling of various ChEBI ID formats."""
         chebi = ChEBI()
@@ -563,6 +564,7 @@ class TestChEBIErrorHandling:
             except Exception as e:
                 pytest.fail(f"Unexpected exception for ID {test_id}: {e}")
 
+    @pytest.mark.api
     def test_empty_search_text(self):
         """Test handling of empty search text."""
         chebi = ChEBI()
@@ -570,6 +572,8 @@ class TestChEBIErrorHandling:
         result = chebi.search_by_name("", size=5)
         assert isinstance(result, list)
 
+    @pytest.mark.slow
+    @pytest.mark.api
     def test_very_long_search_text(self):
         """Test handling of very long search text."""
         chebi = ChEBI()

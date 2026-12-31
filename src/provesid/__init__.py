@@ -17,7 +17,7 @@ The online clients --- [`PubChemAPI`][provesid.pubchem.PubChemAPI],
 [`NCIChemicalIdentifierResolver`][provesid.resolver.NCIChemicalIdentifierResolver],
 [`ChEBI`][provesid.chebi.ChEBI], [`OPSIN`][provesid.opsin.OPSIN] and
 [`CASCommonChem`][provesid.cascommonchem.CASCommonChem] --- share one transport
-([`provesid.http`][provesid.http]) that paces, retries and caches.
+([`provesid.http`][provesid.http]) that paces and retries.
 [`Search`][provesid.search.Search] asks two of them only when
 ``online_fallback=True`` and no offline source answered.
 
@@ -92,19 +92,6 @@ from .pubchemview import (
 )
 from .pubchemview_parse import ParsedValue, parse_value
 from .config import set_cas_api_key, get_cas_api_key, remove_cas_api_key, show_config
-from .cache import (
-    CACHE_KEY_VERSION,
-    CACHE_SERVICES,
-    clear_cache,
-    get_cache_info,
-    get_all_cache_info,
-    export_cache,
-    import_cache,
-    get_cache_size,
-    get_service_cache,
-    set_cache_warning_threshold,
-    enable_cache_warnings,
-)
 from .resolver import (
     NCIChemicalIdentifierResolver,
     NCIResolverError,
@@ -122,10 +109,10 @@ from .resolver import (
 from .utils import check_CASRN
 from .zeropm import ZeroPM
 from .reach import REACHDossierID
+from .parents import PARENT_STATUSES, Parent, parent_structure, strip_salts
 from .search import (
     Search,
     normalize_structure,
-    strip_salts,
     resolve_cascade,
     mw_within,
     OUTPUT_COLUMNS,

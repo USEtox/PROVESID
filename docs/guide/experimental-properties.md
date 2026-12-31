@@ -5,7 +5,8 @@ compound — melting and boiling points, vapour pressure, solubility, logP,
 density, viscosity and much else — each value with the reference it came from.
 [`PubChemView`](../api/pubchemview.md) fetches it and turns the prose it is
 written in back into numbers. This is an online service; see
-[Network behaviour](network.md) and [Caching](caching.md) for how it is asked.
+[Network behaviour](network.md) for how it is asked. Nothing is stored between
+calls, so save the tables you need again.
 
 ```python
 from provesid import PubChemView
@@ -64,8 +65,9 @@ v.temperature_c  # 20.0  -- the condition, not the value
 | `value_min`, `value_max` | the bounds; equal to `value` for a single value, so a numeric filter needs no special case for ranges |
 | `unit` | the unit as written, spelling normalised: `torr` and `mm Hg` both report as `mmHg` |
 | `value_si`, `value_min_si`, `value_max_si`, `unit_si` | the same quantity in SI units: `K`, `Pa`, `kg/m³`, `mol/m³`, `Pa·s`, `m²/s`, `N/m`, and for a Henry's law constant `Pa·m³/mol` (volatility form) or `mol/(m³·Pa)` (solubility form) |
-| `temperature_c` | the temperature the measurement was made at, in °C — a *condition*; for a melting point of 138 °C the value is 138 and this is None |
+| `temperature_c` | the temperature the measurement was made at, in °C — a *condition*; always None under a boiling, melting, flash or autoignition point, where the temperature is the value. `at 20-25 °C` gives the midpoint |
 | `pressure_pa` | the pressure it was made at, in Pa: `at 10 mm Hg`, `@760 [mm Hg]`, `(20 mm Hg)`, `at 101.3kPa:` — also a condition; a boiling point is the normal one only near 101.3 kPa |
+| `process`, `process_min_c`, `process_max_c` | `'decomposition'` or `'sublimation'`, and its temperature in °C, when the entry gives one under another heading: `Decomposes at 261 °F` under "Boiling Point". It is never the value |
 | `operator` | `>`, `<`, `>=`, `<=` or `~` when the entry bounds the value rather than stating it |
 | `qualitative` | the word that replaced the number: `insoluble`, `miscible`, `negligible` |
 | `conditions` | remaining qualifying text, such as a pressure or an `/Estimated/` note |
@@ -73,6 +75,24 @@ v.temperature_c  # 20.0  -- the condition, not the value
 The second argument is the heading, and it settles what a string alone cannot:
 a bare `138` under `"Melting Point"` is 138 °C, while a bare `1.19` under
 `"LogP"` is dimensionless and complete. Passing None declines both hints.
+
+A decomposition temperature is not a boiling point, so it has fields of its own:
+
+```python
+v = parse_value("Decomposes at 261 °F (NTP, 1992)", "Boiling Point")
+v.value          # None
+v.process        # 'decomposition'
+v.process_min_c  # 127.2
+```
+
+`Decomposes above 200 °C` fills only `process_min_c`. In `218 °C (decomposes)`
+the number is still the value. The tables have the same three as `Process`,
+`ProcessMinC` and `ProcessMaxC`.
+
+The year of a source (`(EPA, 1998)`), the reference of a relative density
+(`(water = 1)`) and the strength of a solution (`pH of a 1% solution`) are not
+read as values. `mPa` and `MPa` are told apart by their case; `mpa` and `MPA`
+are reported but not converted.
 
 Henry's law constants come in a dozen spellings (`atm-cu m/mole`, `atm
 cu-m/mol`, `cu m-atm/mol`, `Pa-cu m/mol`, `mol/L atm`); each is read as one
@@ -83,18 +103,25 @@ Nothing is invented. An unrecognised unit is reported as written with no SI
 conversion, and `%`, `ppm` and `ppb` are never converted — turning a
 percentage into a concentration needs a density the string does not carry.
 
-On a sample of 365 real value strings across ten compounds and ten properties,
-90% yield a number and 8% a qualitative term; the rest are entries where
-PubChem states no value at all, which are left out of the results. About three
-quarters of the numbers also carry an SI conversion; the rest are
+Of 108,088 statements PubChem lists under 16 headings (2026-12-31), 89% yield a
+number and 5% only a qualitative term. The share with a number is lowest for
+"Solubility" (69%), "pH" (70%) and "Decomposition" (6%), which are often prose.
+About two thirds of the numbers also carry an SI conversion; the rest are
 dimensionless (logP, pKa, refractive index) or compositions such as `%`. So
 filter on `unit_si` rather than assuming `value_si` is populated.
+
+Some statements are still misread: those with typing errors, and long ones that
+give several values, of which only one is returned. Check `text` before relying
+on a single number.
 
 ## Property tables
 
 `get_property_table()` returns the parsed values as a DataFrame, one row per
-entry, with PubChem's reference numbers resolved to full citations in
-`FullReference`. In the table above, row 1 shows the range convention:
+value, with PubChem's reference numbers resolved to full citations in
+`FullReference`. `Reference` is the paper the depositor took the value from,
+where it names one. An entry can state several values, such as the low and the
+high odour threshold, or the retention indices measured on one kind of column
+(`Name` says which kind); each has its own row. In the table above, row 1 shows the range convention:
 `ExperimentalValue` is NaN because the entry states no single number, while
 `ValueMin`/`ValueMax` hold 138 and 140 and `ValueMinSI`/`ValueMaxSI` hold
 411.15 and 413.15.
@@ -131,8 +158,7 @@ table[["SourceName", "CID", "StringWithMarkup", "ValueSI", "UnitSI", "Temperatur
 `CID` is set only where the record is linked to exactly one compound: a record
 on a mixture or an isomer set (HSDB's XYLENE) is linked to several, listed in
 `CIDs`, and its value belongs to none of them alone. `Reference` is the
-depositor's own citation for the value, `SourceName` the depositor. Pages are
-cached; clear the cache to see depositions made since.
+depositor's own citation for the value, `SourceName` the depositor.
 
 ## Summaries and plain dicts
 

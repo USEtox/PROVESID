@@ -5,8 +5,34 @@ Every web client in PROVESID — `PubChemAPI`, `PubChemView`,
 makes its requests through one shared transport,
 [`provesid.http`](../api/http.md). It decides how long to wait between
 requests, when a failure is worth retrying, and how long to back off, so the
-answer is the same for every service. Successful answers are also cached on
-disk; see [Caching](caching.md).
+answer is the same for every service.
+
+## Nothing is stored
+
+Every call asks the service. No answer is kept, in memory or on disk, so a
+result is always what the service says now, and a failure is never remembered.
+Three things follow:
+
+- **Save results you need again.** The services change, so a second run can
+  return something else. Write the table a study depends on to a file, and
+  keep the date with it.
+- **A batch asks once per distinct value.** `Search.search`, the
+  `batch_*` methods and `OPSIN.get_id_from_list` look a repeated value up once
+  per call. A loop of your own has to remove its duplicates itself.
+- **An interrupted batch starts over.** Split a long list into parts, and save
+  each part as it finishes.
+
+For several properties of one compound, call
+[`PubChemView.extract_all_experimental_properties`][provesid.pubchemview.PubChemView.extract_all_experimental_properties],
+which is one request. Each `get_*` call for a single property is a request of
+its own.
+
+Versions up to 0.9.0 did cache answers, in one folder per service under
+`~/.cache/provesid` (Linux), `~/Library/Caches/provesid` (macOS),
+`%LOCALAPPDATA%\USEtox\provesid\Cache` (Windows) or `PROVESID_CACHE_DIR`.
+Those files are no longer read, and upgrading does not remove them. You can
+delete every folder there except `chebifier`, which holds
+[stored predictions](chebifier.md#stored-predictions).
 
 ## Exceptions
 
@@ -60,7 +86,10 @@ use status codes honestly, ChEBI and CAS Common Chemistry, use
   service sent a `Retry-After`, in seconds or as an HTTP date, in which case
   that wins. A `Retry-After` longer than `max_backoff` is not cut short: the
   call gives up instead, because asking before the time the service named
-  only earns a second refusal.
+  only earns a second refusal. A value that names no time, such as `inf` or a
+  negative number, is ignored.
+- The exception describes the last attempt: a timeout followed by a 500 is
+  reported as the 500.
 - Retries are paced like any other request.
 - `max_elapsed`, when set, caps the *total* waiting. Both PubChem clients set
   a 10-second budget (`provesid.pubchem.RETRY_WAIT_BUDGET`), which allows
@@ -126,7 +155,9 @@ A shorter `Retry-After` never shortens a longer hold already in place, and
 only a `Retry-After` sets one: a bare 503 is one request's bad luck, not a
 statement about the host. After a network change, say, clear every hold with
 [`release_holds`][provesid.http.release_holds], or one host's with
-`host_limiter(url).release()`. Holds, like the clock, are per process.
+`host_limiter(url).release()`. Holds, like the clock, are per process, and
+none lasts longer than a day. Both are measured with a clock that only moves
+forward, so a correction of the computer's time changes no wait.
 
 ## Sessions
 

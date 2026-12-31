@@ -31,8 +31,8 @@ class TestChebiSDFInitialization:
     
     def test_index_structure(self, chebi_sdf):
         """Test that index has the expected structure"""
-        required_keys = ['id_to_offset', 'name_to_ids', 'inchikey_to_id', 
-                        'inchi_to_id', 'formula_to_ids', 'cas_to_ids', 'synonym_to_ids']
+        required_keys = ['id_to_offset', 'name_to_ids', 'inchikey_to_ids', 
+                        'inchi_to_ids', 'formula_to_ids', 'cas_to_ids', 'synonym_to_ids']
         for key in required_keys:
             assert key in chebi_sdf.index
     

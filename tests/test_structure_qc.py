@@ -153,11 +153,22 @@ class TestIdentity:
         ("C10H15O3", "C10H15O3-"),
         ("C7H5NO5", "C7H5NO5-2"),
         ("C2H3NaO2.3H2O", "C2H9NaO5"),
+        # Charges: "SO4 2-" had 42 oxygens and "Fe2+" two iron atoms.
+        ("SO4 2-", "SO4"), ("SO4-2", "SO4"), ("SO4(2-)", "SO4"), ("SO4^2-", "SO4"),
+        ("Fe2+", "Fe"), ("Fe+2", "Fe"), ("2 Na+ . S 2-", "Na2S"),
+        ("[Fe(CN)6]4-", "C6FeN6"), ("Fe(CN)6-4", "C6FeN6"), ("[NH4]2SO4", "H8N2SO4"),
+        # A number before a sign still counts atoms where it can.
+        ("N3-", "N3"), ("I3-", "I3"), ("O2+", "O2"), ("C6H5O7-3", "C6H5O7"),
+        # Brackets and the raised dot gave None.
+        ("Ca(OH)2", "CaO2H2"), ("Al2(SO4)3·18H2O", "Al2S3O30H36"),
+        ("C17H21NO·HCl", "C17H22ClNO"), ("K4[Fe(CN)6] . 3H2O", "C6H6FeK4N6O3"),
     ])
     def test_formula_notations_compare_by_element_counts(self, left, right):
         assert formula_element_counts(left) == formula_element_counts(right)
 
-    @pytest.mark.parametrize("formula", ["(C2H4O)n", "C4H6O4R2", "", None, "C6H12O6x"])
+    @pytest.mark.parametrize("formula", [
+        "(C2H4O)n", "C4H6O4R2", "", None, "C6H12O6x", "(C6H12N2O)1-7.C13H22N6O7",
+        "Ca(OH2", "CaOH)2", "Ca(OH]2", "()", "C6H6.", "-"])
     def test_formulas_that_are_not_plain_do_not_compare(self, formula):
         assert formula_element_counts(formula) is None
 
@@ -452,7 +463,7 @@ REGRESSION_SET = [
     ("864070-44-0", {"C23H27ClO7"}, "B: empagliflozin"),
     ("69739-16-8", {"C20H20N6O7S4"}, "B: cefodizime"),
     ("82248-59-7", {"C17H21NO"}, "B: atomoxetine HCl"),
-    ("343306-79-6", {"C72H104O48S8"}, "B: sugammadex (the octa-anion), not lumacaftor"),
+    ("343306-79-6", {"C72H112O48S8"}, "B: sugammadex, not lumacaftor"),
     # PubChem holds eprinomectin B1b (C49); B1a is C50.
     ("123997-26-2", {"C50H75NO14", "C49H73NO14"}, "D: eprinomectin"),
     # Gentamicin C1, C1a or C2.
@@ -461,8 +472,8 @@ REGRESSION_SET = [
 
 
 def _parent_formula(smiles):
-    """Element counts of a structure's largest fragment once salts are stripped."""
-    from provesid.search import strip_salts
+    """Element counts of a structure once salts are stripped and charges removed."""
+    from provesid import strip_salts
     from provesid.tools import structure_formula
 
     return formula_element_counts(structure_formula(strip_salts(smiles)))

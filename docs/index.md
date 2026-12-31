@@ -53,7 +53,7 @@ REACH dossiers, and optional ChEBI classification with Chebifier.
 parsed into numbers with SI units), `NCIChemicalIdentifierResolver`, `ChEBI`,
 `CASCommonChem` and `OPSIN`. They share one transport that
 paces requests per host, retries what is worth retrying, and stops asking a
-host that has said to wait; their answers are cached on disk.
+host that has said to wait. Nothing is stored between calls.
 
 ## Where to go next
 
@@ -61,7 +61,7 @@ host that has said to wait; their answers are cached on disk.
 - Guides — [datasets](guide/datasets.md), [`Search`](guide/search.md),
   [the local databases](guide/local-databases.md),
   [experimental properties](guide/experimental-properties.md),
-  [network behaviour](guide/network.md), [caching](guide/caching.md),
+  [network behaviour](guide/network.md),
   [API keys](guide/api-keys.md), [Chebifier](guide/chebifier.md).
 - Tutorials — one per service, from the repository's `examples/` folder.
 - [API reference](api/index.md) — generated from the docstrings.

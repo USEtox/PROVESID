@@ -9,6 +9,7 @@ example on it is run as a doctest. Everything listed is importable from
 | | |
 |---|---|
 | [`Search`](search.md) | resolve CAS numbers, names, SMILES, InChIs, InChIKeys, DTXSIDs and formulas across the offline databases |
+| [`parent_structure`, `strip_salts`](parents.md) | the compound a salt or solvate is made from |
 | [`datasets`](datasets.md) | install, inspect and remove the offline databases |
 
 ## Offline databases
@@ -45,6 +46,6 @@ example on it is run as a doctest. Everything listed is importable from
 | | |
 |---|---|
 | [`provesid.http`](http.md) | the transport every online client shares |
-| [`provesid.cache`](cache.md) | the on-disk cache of online answers |
+| [`provesid.cache`](cache.md) | the on-disk store of chebifier predictions |
 | [`provesid.config`](config.md) | stored API keys |
 | [`provesid.tools`, `provesid.utils`](utilities.md) | the consensus vote behind `Search`, and small helpers |

@@ -1,7 +1,7 @@
 """
 Small helpers shared across PROVESID: CAS number checking, telling a
 standard InChIKey from a non-standard one, and the directories where datasets
-and cached responses live.
+and cached predictions live.
 
 Examples:
     >>> from provesid.utils import check_CASRN
@@ -11,24 +11,25 @@ Examples:
 
 import os
 import re
+from typing import Any
 
 from platformdirs import user_cache_dir, user_data_dir
 
 
-def _has_casrn_format(s: str):
-    return len(s.split("-")) == 3 and all([i.isdigit() for i in s.split("-")])
+_CASRN_PATTERN = re.compile(r"[1-9][0-9]{1,6}-[0-9]{2}-[0-9]")
 
-def check_CASRN(cas_rn: str):
+
+def check_CASRN(cas_rn: Any) -> bool:
     """
-    Check if a string is in the CASRN format and then check if it is a valid CASRN.
+    Check if a value is a well-formed CAS Registry Number.
 
-    The format is three hyphen-separated runs of digits; the check digit is the
-    last, and must equal the sum of the other digits, each weighted by its
-    position from the right, modulo 10. The lengths of the runs are not
-    checked.
+    The format is two to seven digits without a leading zero, two digits, and
+    the check digit, separated by hyphens. The check digit must equal the sum
+    of the other digits, each weighted by its position from the right, modulo
+    10. Whether CAS ever assigned the number is not checked.
 
     Args:
-        cas_rn: The candidate CAS number.
+        cas_rn: The candidate CAS number. Anything but a string is not one.
 
     Returns:
         (bool): True when the format is right and the check digit agrees.
@@ -36,31 +37,19 @@ def check_CASRN(cas_rn: str):
     Examples:
         >>> check_CASRN("50-78-2")
         True
-        >>> check_CASRN("001-16-2")     # a malformed number PubChem lists for aspirin
+        >>> check_CASRN("50-78-3")          # wrong check digit
         False
-        >>> check_CASRN("aspirin")
+        >>> check_CASRN("000050-78-2")      # as some registries pad it
         False
+        >>> check_CASRN("aspirin"), check_CASRN(None)
+        (False, False)
     """
-    # Check if the CASRN has the correct format
-    if not _has_casrn_format(cas_rn):
+    if not isinstance(cas_rn, str) or not _CASRN_PATTERN.fullmatch(cas_rn):
         return False
+    *digits, check_digit = (int(c) for c in cas_rn if c != "-")
+    weighted = sum(position * digit for position, digit in enumerate(reversed(digits), start=1))
+    return weighted % 10 == check_digit
 
-    # Split the CASRN into its parts
-    parts = cas_rn.split("-")
-    if len(parts) != 3:
-        return False
-
-    # Extract the digits and the check digit
-    digits = "".join(parts[:-1])
-    check_digit = int(parts[-1])
-
-    # Calculate the check digit
-    calculated_check_digit = 0
-    for i, digit in enumerate(reversed(digits)):
-        calculated_check_digit += (i + 1) * int(digit)
-
-    # Validate the check digit
-    return calculated_check_digit % 10 == check_digit
 
 _INCHIKEY_PATTERN = re.compile(r"^[A-Z]{14}-[A-Z]{8}[SN]A-[A-Z]$")
 
@@ -154,7 +143,8 @@ def user_dataset_path(*parts: str, ensure_exists: bool = True) -> str:
 
     Args:
         *parts: Optional subdirectories appended to the root directory.
-        ensure_exists: When True (default), create the directory.
+        ensure_exists: When True (default), create the directory. Pass False
+            to only look, which also works on a read-only system.
 
     Returns:
         Absolute path to the requested dataset directory.
@@ -178,31 +168,30 @@ def user_dataset_path(*parts: str, ensure_exists: bool = True) -> str:
 def user_cache_path(*parts: str, ensure_exists: bool = True) -> str:
     """Return the OS-specific persistent cache directory for PROVESID.
 
-    This is where [`provesid.cache`][provesid.cache] keeps API responses. It is
-    deliberately *not* the system temp directory: most Linux distributions
-    clear ``/tmp`` on boot, which silently threw away every cached response
-    between sessions even though the caching layer advertises itself as
-    persistent. The root comes from `platformdirs` and resolves to a per-user
-    cache directory shared across virtual environments on the same machine.
+    This is where
+    [`ChebifierClassifier`][provesid.taxonomy.ChebifierClassifier] keeps its
+    predictions, the only results PROVESID stores. It is deliberately *not*
+    the system temp directory, which most Linux distributions clear on boot.
+    The root comes from `platformdirs` and resolves to a per-user cache
+    directory shared across virtual environments on the same machine.
 
-    Cached responses are disposable --- unlike the datasets under
+    Its content is disposable --- unlike the datasets under
     [`user_dataset_path`][provesid.utils.user_dataset_path], everything here
-    can be re-fetched --- which is why the two live under different roots and
-    can be cleaned independently.
+    can be computed again --- which is why the two live under different roots
+    and can be cleaned independently.
 
     Power users can override the root directory by setting
     ``PROVESID_CACHE_DIR``.
 
     Args:
-        *parts: Optional subdirectories appended to the root directory, e.g.
-            the service name.
+        *parts: Optional subdirectories appended to the root directory.
         ensure_exists: When True (default), create the directory.
 
     Returns:
         Absolute path to the requested cache directory.
 
     Examples:
-        >>> user_cache_path("pubchem", ensure_exists=False).endswith("pubchem")
+        >>> user_cache_path("chebifier", ensure_exists=False).endswith("chebifier")
         True
     """
     override = os.environ.get("PROVESID_CACHE_DIR")

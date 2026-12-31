@@ -1006,7 +1006,8 @@ class ChEBI:
         optional pause between requests.
 
         Args:
-            chebi_ids: List of ChEBI IDs.
+            chebi_ids: List of ChEBI IDs. One given twice, with or without
+                its ``CHEBI:`` prefix, is fetched once.
             pause_time: Seconds to pause between requests (default 0.1).
 
         Returns:
@@ -1019,8 +1020,8 @@ class ChEBI:
             {'CHEBI:15377': 'water', 'CHEBI:15365': 'acetylsalicylic acid'}
         """
         results: Dict[str, Dict[str, Any]] = {}
-        for chebi_id in chebi_ids:
-            key = self._format_chebi_id(chebi_id)
+        distinct = {self._format_chebi_id(chebi_id): chebi_id for chebi_id in chebi_ids}
+        for key, chebi_id in distinct.items():
             entity = self.get_compound(chebi_id)
             if entity:
                 results[key] = entity

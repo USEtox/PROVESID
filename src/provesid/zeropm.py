@@ -39,6 +39,7 @@ Examples:
     1452
 """
 
+from collections import Counter, defaultdict
 import sqlite3
 import os
 from rdkit import Chem, rdBase
@@ -92,6 +93,15 @@ _PM_PROBABILITY_SELECT = """
 # tests/test_zeropm.py checks all of it, and fails if a release fixes the file.
 
 
+CAS_TABLE_COLUMNS = ['cas', 'query_id', 'inchi_id', 'rank', 'n_services', 'n_at_rank',
+                     'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources']
+"""The columns of the table for a CAS number, in order."""
+
+NAME_TABLE_COLUMNS = ['name', 'query_id', 'inchi_id', 'rank', 'n_services', 'n_at_rank',
+                      'inchi', 'inchikey', 'cas', 'sources']
+"""The columns of the table for a name, in order."""
+
+
 class ZeroPM(SQLiteClient):
     """
     Class to extract data from the ZeroPM SQLite database using SQL queries.
@@ -128,6 +138,7 @@ class ZeroPM(SQLiteClient):
         data_dir: Optional[str] = None,
         db_path: Optional[str] = None,
         redownload: bool = False,
+        progress: bool = True,
     ):
         """
         Initialize connection to the ZeroPM SQLite database.
@@ -146,6 +157,8 @@ class ZeroPM(SQLiteClient):
             Full path to a database file. Overrides ``db_name``/``data_dir``.
         redownload : bool, optional
             If True, force re-download when ``auto_download`` is enabled.
+        progress : bool, optional
+            Show a progress bar while downloading (default: True)
 
         Raises
         ------
@@ -165,13 +178,14 @@ class ZeroPM(SQLiteClient):
         """
         self.logger = logging.getLogger(__name__)
         if db_path is None:
-            self.path = data_dir or user_dataset_path()
+            self.path = data_dir or user_dataset_path(ensure_exists=False)
             self.db_path = os.path.join(self.path, db_name)
         else:
             self.db_path = os.path.abspath(os.path.expanduser(db_path))
             self.path = os.path.dirname(self.db_path)
 
         self.db_url = db_url or self.DEFAULT_DB_URL
+        self.progress = progress
 
         needs_download = redownload or not os.path.exists(self.db_path)
 
@@ -265,6 +279,7 @@ class ZeroPM(SQLiteClient):
             download_url,
             self.db_path,
             verify=must_be_a_database,
+            progress=self.progress,
             description="ZeroPM database",
             log=self.logger,
         )
@@ -396,10 +411,12 @@ class ZeroPM(SQLiteClient):
         >>> zpm.query_cas("0-00-0") is None
         True
         """
+        # "+type" keeps SQLite off the index on type. It holds two values, so
+        # using it, as SQLite chose to, read half the table: 0.3 s a number.
         self.cursor.execute("""
             SELECT query_id
             FROM api_ready_query
-            WHERE query = ? AND type = 'CAS Registry Number'
+            WHERE query = ? AND +type = 'CAS Registry Number'
         """, (cas_rn,))
         result = self.cursor.fetchone()
         return result[0] if result else None
@@ -428,7 +445,7 @@ class ZeroPM(SQLiteClient):
         self.cursor.execute("""
             SELECT query_id
             FROM api_ready_query
-            WHERE query = ? AND type = 'chemical name'
+            WHERE query = ? AND +type = 'chemical name'
         """, (name,))
         result = self.cursor.fetchone()
         return result[0] if result else None
@@ -608,6 +625,44 @@ class ZeroPM(SQLiteClient):
         table["match_score"] = score
         return table
 
+    def _ranked_substances(self, query_id):
+        """
+        The substances a query resolved to, best first, with their support.
+
+        ZeroPM asked several services about each query (PubChem's compounds
+        and substances, CAS Common Chemistry, EPA) and kept each one's own
+        ranking, so substances share a rank wherever the services disagree.
+        Within a rank, the substance that more services gave comes first, then
+        the one that more services gave at any rank. When both are equal the
+        lower ``inchi_id`` comes first: an arbitrary choice, but always the
+        same one.
+
+        Parameters
+        ----------
+        query_id : int
+            Query identifier
+
+        Returns
+        -------
+        list of tuple
+            (inchi_id, rank, number of services that gave it at that rank)
+        """
+        self.cursor.execute("""
+            SELECT DISTINCT inchi_id, rank, api_id
+            FROM api_results
+            WHERE query_id = ?
+        """, (query_id,))
+        services_at_rank = defaultdict(set)
+        services = defaultdict(set)
+        for inchi_id, rank, api_id in self.cursor.fetchall():
+            services_at_rank[inchi_id, rank].add(api_id)
+            services[inchi_id].add(api_id)
+        return sorted(
+            ((inchi_id, rank, len(given_by))
+             for (inchi_id, rank), given_by in services_at_rank.items()),
+            key=lambda row: (row[1], -row[2], -len(services[row[0]]), row[0]),
+        )
+
     def get_inchi_id(self, query_id):
         """
         Returns all the inchi_id and ranks of a query with a given query_id.
@@ -620,8 +675,10 @@ class ZeroPM(SQLiteClient):
         Returns
         -------
         tuple of (list, list)
-            (inchi_ids, ranks) sorted by rank, with duplicates removed; two
-            empty lists when the query has no structures
+            (inchi_ids, ranks) sorted by rank, and within a rank by the number
+            of services that gave the substance; two empty lists when the
+            query has no structures. Several substances can have rank 1: see
+            [`get_top_matches`][provesid.zeropm.ZeroPM.get_top_matches].
 
         Examples
         --------
@@ -631,22 +688,65 @@ class ZeroPM(SQLiteClient):
         >>> zpm.get_inchi_id(zpm.query_name("formaldehyde"))
         ([32227, 73275, 27053, 119941], [1, 2, 3, 4])
         """
-        self.cursor.execute("""
-            SELECT DISTINCT inchi_id, rank
-            FROM api_results
-            WHERE query_id = ?
-            ORDER BY rank
-        """, (query_id,))
-        results = self.cursor.fetchall()
+        substances = self._ranked_substances(query_id)
+        return [row[0] for row in substances], [row[1] for row in substances]
 
-        if not results:
-            return [], []
+    def get_top_matches(self, cas=None, name=None):
+        """
+        Every substance at the best rank for a CAS number or an exact name.
 
-        # Separate inchi_ids and ranks
-        inchi_ids = [r[0] for r in results]
-        ranks = [r[1] for r in results]
+        One query in four has more than one, because the services ZeroPM asked
+        gave different structures: in half the cases the same skeleton with
+        other stereochemistry, in others a salt and its acid, or a mixture and
+        one of its components. The methods that
+        return one answer for a CAS number (``get_smiles_from_cas``,
+        ``get_zeropm_id``, ``get_pm_probabilities``, ``get_consensus_score``,
+        ...) use the first substance listed here. Call this one to see whether
+        there was a choice.
 
-        return inchi_ids, ranks
+        Parameters
+        ----------
+        cas : str, optional
+            CAS Registry Number
+        name : str, optional
+            Chemical name (exact match), used when ``cas`` is not given
+
+        Returns
+        -------
+        list of dict
+            One per substance, with ``inchi_id``, ``inchi``, ``inchikey`` and
+            ``n_services``, the number of services that ranked it first. Most
+            services first; where that is equal, the one more services gave at
+            any rank, then the lowest ``inchi_id``. More than one entry means a
+            tie; an empty list means not found.
+
+        Raises
+        ------
+        ValueError
+            If neither ``cas`` nor ``name`` is given.
+
+        Examples
+        --------
+        >>> zpm = ZeroPM()
+        >>> [(m["inchikey"], m["n_services"]) for m in zpm.get_top_matches(cas="24886-39-3")]
+        [('DFFCGGPSQUCANU-UHFFFAOYSA-N', 3), ('DFFCGGPSQUCANU-UHFFFAOYNA-N', 1)]
+        >>> len(zpm.get_top_matches(cas="50-00-0"))
+        1
+        """
+        if cas is None and name is None:
+            raise ValueError("Either cas or name must be provided")
+        query_id = self.query_cas(cas) if cas is not None else self.query_name(name)
+        if query_id is None:
+            return []
+        substances = self._ranked_substances(query_id)
+        matches = []
+        for inchi_id, rank, n_services in substances:
+            if rank != substances[0][1]:
+                break
+            inchi, inchikey = self.get_inchi(inchi_id)
+            matches.append({"inchi_id": inchi_id, "inchi": inchi,
+                            "inchikey": inchikey, "n_services": n_services})
+        return matches
 
     def get_inchi(self, inchi_id):
         """
@@ -1163,8 +1263,13 @@ class ZeroPM(SQLiteClient):
         Returns
         -------
         pandas.DataFrame
-            DataFrame with columns: 'cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'
+            DataFrame with columns: 'cas', 'query_id', 'inchi_id', 'rank', 'n_services',
+            'n_at_rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'
             Returns None if the CAS number is not found in the database.
+            ``n_services`` is how many of the services ZeroPM asked gave the
+            structure at that rank, and ``n_at_rank`` how many structures share
+            the rank. Above 1, the services disagree; the one with most
+            services comes first.
 
         Examples
         --------
@@ -1180,7 +1285,7 @@ class ZeroPM(SQLiteClient):
         self.cursor.execute("""
             SELECT query_id
             FROM api_ready_query
-            WHERE query = ? AND type = 'CAS Registry Number'
+            WHERE query = ? AND +type = 'CAS Registry Number'
         """, (cas,))
         query_ids = [row[0] for row in self.cursor.fetchall()]
 
@@ -1207,15 +1312,18 @@ class ZeroPM(SQLiteClient):
         rows = []
         for query_id in query_ids:
             # Get all inchi_ids for this query_id
-            inchi_ids, ranks = self.get_inchi_id(query_id)
+            substances = self._ranked_substances(query_id)
+            n_at_rank = Counter(rank for _, rank, _ in substances)
 
-            if not inchi_ids:
+            if not substances:
                 # If no inchi_ids found, still add a row with the query_id
                 rows.append({
                     'cas': cas,
                     'query_id': query_id,
                     'inchi_id': None,
                     'rank': None,
+                    'n_services': None,
+                    'n_at_rank': None,
                     'inchi': None,
                     'inchikey': None,
                     'zeropm_id': None,
@@ -1224,7 +1332,7 @@ class ZeroPM(SQLiteClient):
                 })
             else:
                 # For each inchi_id, get the inchi and inchikey
-                for inchi_id, rank in zip(inchi_ids, ranks):
+                for inchi_id, rank, n_services in substances:
                     inchi, inchikey = self.get_inchi(inchi_id)
                     # Get zeropm_id for this inchi_id
                     self.cursor.execute("""
@@ -1240,6 +1348,8 @@ class ZeroPM(SQLiteClient):
                         'query_id': query_id,
                         'inchi_id': inchi_id,
                         'rank': rank,
+                        'n_services': n_services,
+                        'n_at_rank': n_at_rank[rank],
                         'inchi': inchi,
                         'inchikey': inchikey,
                         'zeropm_id': zeropm_id,
@@ -1365,7 +1475,8 @@ class ZeroPM(SQLiteClient):
         Returns
         -------
         pandas.DataFrame
-            Combined DataFrame with columns: 'cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'
+            Combined DataFrame with columns: 'cas', 'query_id', 'inchi_id', 'rank', 'n_services',
+            'n_at_rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'
             Returns an empty DataFrame if no CAS numbers are found in the database.
 
         Examples
@@ -1384,7 +1495,7 @@ class ZeroPM(SQLiteClient):
         """
         if not cas_list:
             logging.warning("Empty CAS list provided")
-            return pd.DataFrame(columns=['cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'])
+            return pd.DataFrame(columns=CAS_TABLE_COLUMNS)
 
         # Collect DataFrames for each CAS
         dataframes = []
@@ -1396,7 +1507,7 @@ class ZeroPM(SQLiteClient):
         # Combine all DataFrames
         if not dataframes:
             logging.warning("None of the provided CAS numbers were found in the database")
-            return pd.DataFrame(columns=['cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'])
+            return pd.DataFrame(columns=CAS_TABLE_COLUMNS)
 
         # Concatenate all DataFrames and reset index
         combined_df = pd.concat(dataframes, ignore_index=True)
@@ -1423,7 +1534,8 @@ class ZeroPM(SQLiteClient):
         Returns
         -------
         pandas.DataFrame
-            Filtered DataFrame with columns: 'cas', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'
+            Filtered DataFrame with columns: 'cas', 'query_id', 'inchi_id', 'rank', 'n_services',
+            'n_at_rank', 'inchi', 'inchikey', 'zeropm_id', 'synonyms', 'sources'
             Returns an empty DataFrame if no CAS numbers match the filters.
 
         Examples
@@ -1820,11 +1932,13 @@ class ZeroPM(SQLiteClient):
         Returns
         -------
         pandas.DataFrame
-            DataFrame with columns: 'name', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'cas', 'sources'
+            DataFrame with columns: 'name', 'query_id', 'inchi_id', 'rank', 'n_services',
+            'n_at_rank', 'inchi', 'inchikey', 'cas', 'sources'
             Returns None if the name is not found in the database.
             One row per (structure, CAS number): each structure the name
             resolved to, at every rank, with every CAS number that reaches
-            that structure.
+            that structure. ``n_services`` and ``n_at_rank`` are as in
+            [`get_id_table_from_cas`][provesid.zeropm.ZeroPM.get_id_table_from_cas].
 
         Examples
         --------
@@ -1865,7 +1979,7 @@ class ZeroPM(SQLiteClient):
         -------
         pandas.DataFrame
             DataFrame with columns: 'name', 'query_id', 'inchi_id', 'rank',
-            'inchi', 'inchikey', 'cas', 'sources'.
+            'n_services', 'n_at_rank', 'inchi', 'inchikey', 'cas', 'sources'.
         """
         # Get sources for this query_id
         self.cursor.execute("""
@@ -1879,15 +1993,18 @@ class ZeroPM(SQLiteClient):
         sources_str = "; ".join(sources) if sources else ""
 
         # Get all inchi_ids and ranks for this query_id
-        inchi_ids, ranks = self.get_inchi_id(query_id)
+        substances = self._ranked_substances(query_id)
+        n_at_rank = Counter(rank for _, rank, _ in substances)
 
-        if not inchi_ids:
+        if not substances:
             # If no inchi_ids found, still return basic info
             return pd.DataFrame([{
                 'name': name,
                 'query_id': query_id,
                 'inchi_id': None,
                 'rank': None,
+                'n_services': None,
+                'n_at_rank': None,
                 'inchi': None,
                 'inchikey': None,
                 'cas': None,
@@ -1896,7 +2013,7 @@ class ZeroPM(SQLiteClient):
 
         # Collect all data
         rows = []
-        for inchi_id, rank in zip(inchi_ids, ranks):
+        for inchi_id, rank, n_services in substances:
             # Get InChI and InChIKey
             inchi, inchikey = self.get_inchi(inchi_id)
 
@@ -1917,6 +2034,8 @@ class ZeroPM(SQLiteClient):
                         'query_id': query_id,
                         'inchi_id': inchi_id,
                         'rank': rank,
+                        'n_services': n_services,
+                        'n_at_rank': n_at_rank[rank],
                         'inchi': inchi,
                         'inchikey': inchikey,
                         'cas': cas,
@@ -1929,6 +2048,8 @@ class ZeroPM(SQLiteClient):
                     'query_id': query_id,
                     'inchi_id': inchi_id,
                     'rank': rank,
+                    'n_services': n_services,
+                    'n_at_rank': n_at_rank[rank],
                     'inchi': inchi,
                     'inchikey': inchikey,
                     'cas': None,
@@ -1949,7 +2070,8 @@ class ZeroPM(SQLiteClient):
         Returns
         -------
         pandas.DataFrame
-            Combined DataFrame with columns: 'name', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'cas', 'sources'
+            Combined DataFrame with columns: 'name', 'query_id', 'inchi_id', 'rank', 'n_services',
+            'n_at_rank', 'inchi', 'inchikey', 'cas', 'sources'
             Returns an empty DataFrame if no names are found in the database.
             Names not found are left out.
 
@@ -1962,7 +2084,7 @@ class ZeroPM(SQLiteClient):
         """
         if not name_list:
             logging.warning("Empty name list provided")
-            return pd.DataFrame(columns=['name', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'cas', 'sources'])
+            return pd.DataFrame(columns=NAME_TABLE_COLUMNS)
 
         dataframes = []
         for name in name_list:
@@ -1972,7 +2094,7 @@ class ZeroPM(SQLiteClient):
 
         if not dataframes:
             logging.warning("None of the provided names were found in the database")
-            return pd.DataFrame(columns=['name', 'query_id', 'inchi_id', 'rank', 'inchi', 'inchikey', 'cas', 'sources'])
+            return pd.DataFrame(columns=NAME_TABLE_COLUMNS)
 
         combined_df = pd.concat(dataframes, ignore_index=True)
         return combined_df
@@ -2070,7 +2192,7 @@ class ZeroPM(SQLiteClient):
         self.cursor.execute(f"""
             SELECT query, query_id
             FROM api_ready_query
-            WHERE query IN ({placeholders}) AND type = 'CAS Registry Number'
+            WHERE query IN ({placeholders}) AND +type = 'CAS Registry Number'
         """, cas_list)
 
         results = {row[0]: row[1] for row in self.cursor.fetchall()}
@@ -3195,7 +3317,9 @@ class ZeroPM(SQLiteClient):
         Returns
         -------
         int or None
-            The first inchi_id for the CAS, or None when it is not found.
+            The first of the CAS number's
+            [`get_top_matches`][provesid.zeropm.ZeroPM.get_top_matches], or
+            None when it is not found.
         """
         query_id = self.query_cas(cas)
         if query_id is None:
@@ -3704,6 +3828,33 @@ class ZeroPM(SQLiteClient):
 
         return pd.DataFrame(results, columns=['mc_id', 'inchi_id', 'inchi', 'inchikey', 'component_count'])
 
+    def _rows_by_inchi_id(self, sql, inchi_ids):
+        """
+        Run a query for many substances, a few hundred at a time.
+
+        SQLite limits the number of ``?`` in a statement, to 999 in older
+        builds.
+
+        Parameters
+        ----------
+        sql : str
+            A query whose first column is an ``inchi_id``, with ``{ids}``
+            where the placeholders go.
+        inchi_ids : list of int
+            The substances to ask about.
+
+        Returns
+        -------
+        dict
+            inchi_id to the rest of its row, for those found.
+        """
+        found = {}
+        for start in range(0, len(inchi_ids), 500):
+            chunk = inchi_ids[start:start + 500]
+            self.cursor.execute(sql.format(ids=",".join("?" * len(chunk))), chunk)
+            found.update((row[0], tuple(row[1:])) for row in self.cursor.fetchall())
+        return found
+
     def batch_get_pm_probabilities(self, cas_list=None, inchi_id_list=None):
         """
         Get P/M probabilities for multiple chemicals at once.
@@ -3713,16 +3864,24 @@ class ZeroPM(SQLiteClient):
         cas_list : list of str, optional
             List of CAS Registry Numbers
         inchi_id_list : list of int, optional
-            List of InChI identifiers
+            List of InChI identifiers, used when ``cas_list`` is not given
 
         Returns
         -------
         pandas.DataFrame
-            DataFrame with columns for identifiers and all probability values:
-            one row per chemical ZeroPM assessed, with ``cas`` first when
-            ``cas_list`` was given. Chemicals it did not assess, and CAS
-            numbers not in the database, have no row; one assessed without
-            published probabilities has NaN. Empty when nothing is found.
+            ``inchi_id``, ``inchi``, ``inchikey`` and the probabilities, one
+            row per distinct input, in input order. With ``cas_list``, ``cas``
+            comes first, and two CAS numbers of one substance have a row each;
+            ``n_top_matches`` comes last, and is above 1 where the services
+            ZeroPM asked gave different structures for the number, of which
+            the first was used (see
+            [`get_top_matches`][provesid.zeropm.ZeroPM.get_top_matches]).
+
+            The probabilities are those
+            [`get_pm_probabilities`][provesid.zeropm.ZeroPM.get_pm_probabilities]
+            returns. A chemical ZeroPM assessed without publishing any has
+            NaN. One it did not assess, or that is not in the database, has no
+            row.
 
         Examples
         --------
@@ -3732,45 +3891,43 @@ class ZeroPM(SQLiteClient):
         0  50-00-0               NaN                NaN
         1  64-17-5             0.307              0.682
         """
+        inputs = []     # (inchi_id, cas, number of substances at the best rank)
         if cas_list is not None:
-            # Convert CAS to inchi_ids
-            inchi_id_list = []
-            cas_to_inchi_id = {}
-            for cas in cas_list:
+            for cas in dict.fromkeys(cas_list):
                 query_id = self.query_cas(cas)
-                if query_id:
-                    inchi_ids, _ = self.get_inchi_id(query_id)
-                    if inchi_ids:
-                        inchi_id = inchi_ids[0]
-                        inchi_id_list.append(inchi_id)
-                        cas_to_inchi_id[inchi_id] = cas
+                substances = self._ranked_substances(query_id) if query_id is not None else []
+                if substances:
+                    best_rank = substances[0][1]
+                    n_top = sum(rank == best_rank for _, rank, _ in substances)
+                    inputs.append((substances[0][0], cas, n_top))
+        else:
+            inputs = [(int(i), None, None) for i in dict.fromkeys(
+                [] if inchi_id_list is None else inchi_id_list)]
 
-        if not inchi_id_list:
-            return pd.DataFrame()
+        ids = list(dict.fromkeys(row[0] for row in inputs))
+        # pm_probabilities also covers substances that have no zeropm_id, so
+        # either table is enough for a row.
+        structures = self._rows_by_inchi_id("""
+            SELECT inchi_id, inchi, inchikey FROM substances WHERE inchi_id IN ({ids})
+        """, ids)
+        assessed = self._rows_by_inchi_id("""
+            SELECT inchi_id FROM zeropm_chemicals WHERE inchi_id IN ({ids})
+        """, ids)
+        probabilities = self._rows_by_inchi_id(f"""
+            SELECT pm.inchi_id, {_PM_PROBABILITY_SELECT}
+            FROM pm_probabilities pm WHERE pm.inchi_id IN ({{ids}})
+        """, ids)
 
-        # Query all at once
-        placeholders = ','.join('?' * len(inchi_id_list))
-        query = f"""
-            SELECT zc.inchi_id, s.inchi, s.inchikey,
-                   {_PM_PROBABILITY_SELECT}
-            FROM zeropm_chemicals zc
-            JOIN substances s ON zc.inchi_id = s.inchi_id
-            LEFT JOIN pm_probabilities pm ON zc.inchi_id = pm.inchi_id
-            WHERE zc.inchi_id IN ({placeholders})
-        """
-
-        self.cursor.execute(query, inchi_id_list)
-        results = self.cursor.fetchall()
-
-        df = pd.DataFrame(results, columns=[
-            'inchi_id', 'inchi', 'inchikey', *PM_PROBABILITY_COLUMNS
+        unpublished = (None,) * len(PM_PROBABILITY_COLUMNS)
+        rows = [
+            (cas, inchi_id, *structures.get(inchi_id, (None, None)),
+             *probabilities.get(inchi_id, unpublished), n_top)
+            for inchi_id, cas, n_top in inputs
+            if inchi_id in probabilities or inchi_id in assessed
+        ]
+        df = pd.DataFrame(rows, columns=[
+            'cas', 'inchi_id', 'inchi', 'inchikey', *PM_PROBABILITY_COLUMNS, 'n_top_matches'
         ])
-
-        # Add CAS if available
-        if cas_list is not None:
-            df['cas'] = df['inchi_id'].map(cas_to_inchi_id)
-            # Reorder columns to put cas first
-            cols = ['cas'] + [col for col in df.columns if col != 'cas']
-            df = df[cols]
-
+        if cas_list is None:
+            df = df.drop(columns=['cas', 'n_top_matches'])
         return df

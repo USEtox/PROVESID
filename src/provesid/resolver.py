@@ -6,7 +6,7 @@ recognises --- a name, a CAS number, SMILES, InChI or InChIKey --- into
 another representation, through one URL shape:
 ``/chemical/structure/{identifier}/{representation}``.
 [`NCIChemicalIdentifierResolver`][provesid.resolver.NCIChemicalIdentifierResolver]
-wraps it with pacing, retries and caching, and the ``nci_*`` functions are
+wraps it with pacing and retries, and the ``nci_*`` functions are
 one-line shortcuts that return None instead of raising.
 
 Every call needs the network. [`Search`][provesid.search.Search] asks CACTUS
@@ -26,7 +26,6 @@ import re
 from urllib.parse import quote
 from typing import Dict, List, Optional, Any
 import requests
-from .cache import cached
 from .http import (
     HTTPClient,
     Outcome,
@@ -181,11 +180,11 @@ class NCIChemicalIdentifierResolver:
     and the ``nci_*_to_mol`` functions parse it into lists, a bare key and a
     float.
 
-    Only [`resolve`][provesid.resolver.NCIChemicalIdentifierResolver.resolve]
-    is cached, and it raises on a failure, so a failed request is never
-    stored. Every other method and ``nci_*`` function is built on it and
-    reads its cache, but turns a failure into None, ``[]`` or False, which
-    could not be told apart from "not found" if they were cached.
+    [`resolve`][provesid.resolver.NCIChemicalIdentifierResolver.resolve]
+    raises on a failure. Every other method and ``nci_*`` function is built on
+    it, but turns a failure into None, ``[]`` or False, which cannot be told
+    apart from "not found"; call ``resolve`` where that matters. Every call
+    contacts CACTUS; nothing is kept between calls.
 
     Examples:
         >>> resolver = NCIChemicalIdentifierResolver()
@@ -198,7 +197,7 @@ class NCIChemicalIdentifierResolver:
     """
 
     def __init__(self, base_url: str = "https://cactus.nci.nih.gov/chemical/structure",
-                 timeout: int = 30, pause_time: float = 0.1, use_cache: bool = True):
+                 timeout: int = 30, pause_time: float = 0.1):
         """
         Initialize NCI Chemical Identifier Resolver client
 
@@ -206,8 +205,6 @@ class NCIChemicalIdentifierResolver:
             base_url: Base URL for the NCI resolver service
             timeout: Request timeout in seconds
             pause_time: Minimum time between API calls in seconds
-            use_cache: Whether to use cache for lookups (default: True).
-                      When False, skips cache lookup but still stores results.
 
         Examples:
             >>> resolver = NCIChemicalIdentifierResolver(timeout=60, pause_time=0.5)
@@ -216,7 +213,6 @@ class NCIChemicalIdentifierResolver:
         """
         self.base_url = base_url.rstrip('/')
         self.timeout = timeout
-        self.use_cache = use_cache
         self.logger = logger
 
         # One shared transport, configured with this service's exceptions so
@@ -265,50 +261,6 @@ class NCIChemicalIdentifierResolver:
             'ring_count': 'Ring count',
             'ringsys_count': 'Ring system count'
         }
-
-    def __cache_key__(self) -> tuple:
-        """
-        Identify this client for cache-key purposes.
-
-        Only the endpoint distinguishes two clients' results; timeout, pause
-        time and ``use_cache`` change how a call is made, not what it returns.
-
-        Returns:
-            Tuple of the class path and the configured base URL.
-        """
-        return ("provesid.resolver.NCIChemicalIdentifierResolver", self.base_url)
-
-    def clear_cache(self):
-        """
-        Delete every cached CACTUS answer, in memory and on disk.
-
-        The same as ``provesid.clear_cache(service='nci')``.
-
-        Examples:
-            >>> resolver = NCIChemicalIdentifierResolver()
-            >>> resolver.clear_cache()
-            >>> resolver.get_cache_info()['file_count']
-            0
-        """
-        from .cache import clear_cache
-        clear_cache(service='nci')
-
-    def get_cache_info(self) -> Dict[str, Any]:
-        """
-        Size and location of the CACTUS cache.
-
-        Returns:
-            The statistics
-            [`provesid.cache.get_cache_info`][provesid.cache.get_cache_info]
-            reports for
-                ``service='nci'``.
-
-        Examples:
-            >>> NCIChemicalIdentifierResolver().get_cache_info()['cache_directory'].endswith('nci')
-            True
-        """
-        from .cache import get_cache_info
-        return get_cache_info(service='nci')
 
     def _rate_limit(self):
         """
@@ -414,7 +366,6 @@ class NCIChemicalIdentifierResolver:
 
         return '/'.join(url_parts)
 
-    @cached(service='nci')
     def resolve(self, identifier: str, representation: str, xml_format: bool = False) -> str:
         """
         Resolve a chemical identifier to another representation
@@ -487,7 +438,7 @@ class NCIChemicalIdentifierResolver:
             {'formula': 'C2H6O', 'mw': '46.0688'}
         """
         results = {}
-        for representation in representations:
+        for representation in dict.fromkeys(representations):   # each one once
             try:
                 results[representation] = self.resolve(identifier, representation)
             except NCIResolverError as e:
@@ -667,7 +618,8 @@ class NCIChemicalIdentifierResolver:
         Resolve multiple identifiers to a single representation
 
         Args:
-            identifiers: List of chemical identifiers
+            identifiers: List of chemical identifiers. A repeated one is
+                asked once.
             representation: Target representation
 
         Returns:
@@ -680,7 +632,7 @@ class NCIChemicalIdentifierResolver:
         """
         results = {}
 
-        for identifier in identifiers:
+        for identifier in dict.fromkeys(identifiers):   # each one once
             try:
                 results[identifier] = self.resolve(identifier, representation)
             except NCIResolverError as e:

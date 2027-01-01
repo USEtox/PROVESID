@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.10.0] - 2027-01-01
 
 Structure lookup, from step 1 of `plans/2026-12-31-audit-fixes.md`; the IDs
-refer to `opus_audit.md`.
+refer to `plans/opus_audit.md`.
 
 ### Fixed
 

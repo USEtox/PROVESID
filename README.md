@@ -147,6 +147,10 @@ PROVESID learned from these packages and resources:
 - [CIRpy](https://github.com/mcs07/CIRpy) ([docs](https://cirpy.readthedocs.io/en/latest/))
 - the [IUPAC FAIR Chemistry Cookbook](https://iupac.github.io/WFChemCookbook/intro.html), for tutorials on chemistry web APIs
 
+A related project with a similar aim:
+
+- [MoleculeResolver](https://github.com/MoleculeResolver/molecule-resolver) finds the structure for a chemical name or identifier by cross-checking several web services ([paper](https://doi.org/10.1186/s13321-025-01064-7): Müller, *Journal of Cheminformatics*, 2025)
+
 ## Planned
 
 - [UniChem](https://www.ebi.ac.uk/unichem/api/docs) cross-references.
